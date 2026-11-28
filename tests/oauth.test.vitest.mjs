@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:40-08:00 (1795867540)
+ *	@Last modified time: 2026-11-28T15:11:33-08:00 (1795907493)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -15,7 +15,17 @@
 
 import { describe, expect, test } from "vitest";
 import { createTailscale } from "@cldmv/lib-tailscale";
-import { mockFetch, TAILNET, API_BASE, TOKEN_PATH, CLIENT_ID, CLIENT_SECRET, tokenRequestOf, tokenIssuedCount } from "./helpers/routes.mjs";
+import {
+	mockFetch,
+	oauthTokenRoute,
+	TAILNET,
+	API_BASE,
+	TOKEN_PATH,
+	CLIENT_ID,
+	CLIENT_SECRET,
+	tokenRequestOf,
+	tokenIssuedCount
+} from "./helpers/routes.mjs";
 
 describe("the OAuth token exchange lives inside the library", () => {
 	test("the exchange is a documented client-credentials request (Basic auth, form body)", async () => {
@@ -110,6 +120,68 @@ describe("the OAuth token exchange lives inside the library", () => {
 		};
 		const ts = await createTailscale({ fetch: failing, tailnet: TAILNET, oauth: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET } });
 		await expect(ts.devices.list()).rejects.toMatchObject({ code: "AUTH_TOKEN_EXCHANGE_FAILED" });
+		await ts.slothlet.shutdown();
+	});
+
+	test("a token with no expires_in is cached for the documented hour, not forever (S2)", async () => {
+		// The mock answers the exchange without expires_in. The library defaults
+		// the TTL to the documented 3600s (minus the 60s skew), so the second
+		// call inside the hour reuses the token — one exchange for both calls —
+		// and the cached token is not treated as eternally valid.
+		const routes = [
+			{
+				method: "POST",
+				path: TOKEN_PATH,
+				status: 200,
+				body: { access_token: "tskey-01-DOC0123456789abcdefghijklmnopqrstuvwxyz", token_type: "Bearer", scope: "x" }
+			},
+			{ method: "GET", path: `/api/v2/tailnet/${TAILNET}/devices`, status: 200, body: { devices: [] } }
+		];
+		const { createMockFetch } = await import("./helpers/mock-fetch.mjs");
+		const fetch = createMockFetch(routes);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET } });
+		await ts.devices.list();
+		await ts.devices.list();
+		expect(tokenIssuedCount(fetch)).toBe(1);
+		await ts.slothlet.shutdown();
+	});
+
+	test("a REST 401 drops the cached token and retries the exchange once (S2)", async () => {
+		// The first token is revoked: the first read answers 401, the exchange
+		// runs again, and the retry succeeds with the fresh token.
+		let reads = 0;
+		const routes = [
+			oauthTokenRoute(),
+			{
+				method: "GET",
+				path: `/api/v2/tailnet/${TAILNET}/devices`,
+				match: () => {
+					reads += 1;
+					return reads === 1;
+				},
+				status: 401,
+				body: { message: "access token is not valid" }
+			},
+			{ method: "GET", path: `/api/v2/tailnet/${TAILNET}/devices`, status: 200, body: { devices: [] } }
+		];
+		const { createMockFetch } = await import("./helpers/mock-fetch.mjs");
+		const fetch = createMockFetch(routes);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET } });
+		const devices = await ts.devices.list();
+		expect(devices).toEqual([]);
+		// Two exchanges: the original and the post-401 re-exchange.
+		expect(tokenIssuedCount(fetch)).toBe(2);
+		expect(reads).toBe(2);
+		await ts.slothlet.shutdown();
+	});
+
+	test("concurrent calls at expiry share one exchange (S2)", async () => {
+		// A 60s token is stale immediately (60s pre-expiry skew): both concurrent
+		// first calls must share the single in-flight exchange.
+		const fetch = mockFetch({ token: { expiresIn: 60 } });
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET } });
+		await Promise.all([ts.devices.list(), ts.devices.list()]);
+		expect(tokenIssuedCount(fetch)).toBe(1);
 		await ts.slothlet.shutdown();
 	});
 });

@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:38-08:00 (1795867538)
+ *	@Last modified time: 2026-11-28T15:11:31-08:00 (1795907491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -59,7 +59,7 @@ export async function capabilities() {
 		tailnet: settings.tailnet,
 		rest: {},
 		writes: settings.clients.write ? "separate" : settings.clients.read ? "primary" : "none",
-		localApi: { configured: Boolean(settings.localFetch), socket: settings.localApiSocket ?? null }
+		localApi: { configured: settings.localApiConfigured === true, socket: settings.localApiSocket ?? null }
 	};
 	for (const [family, scopes] of Object.entries(families)) {
 		const level = (access) => {

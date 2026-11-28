@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -15,6 +15,8 @@
 
 import { context } from "@cldmv/slothlet/runtime";
 import { ApiError, PolicyConflictError, TailscaleError } from "../errors.mjs";
+import { transportsFor } from "../registry.mjs";
+import { withTimeout } from "../timeout.mjs";
 import { assertScope } from "../scopes.mjs";
 
 /**
@@ -26,11 +28,18 @@ import { assertScope } from "../scopes.mjs";
  *
  * Every call: assert the leaf's scope against the configured clients' declared
  * scopes (typed ScopeError before any request when unserved), then send
- * through the context's `rest` transport closure — which picks the client by
- * access class (read leaves the primary client, write leaves the separate
- * write client when one is configured), exchanges or refreshes the bearer
- * token, and adds the Authorization header. The closure holds the credentials;
- * this module never sees one.
+ * through the per-instance transport registered in lib/registry.mjs — which
+ * picks the client by access class (read leaves the primary client, write
+ * leaves the separate write client when one is configured), exchanges or
+ * refreshes the bearer token, adds the Authorization header, and refuses any
+ * URL off the configured API base's /api/v2/ surface. The credentials and the
+ * token cache live in that registered closure; this module never sees one, and
+ * the composed context exposes neither.
+ *
+ * A `{ dryRun: true }` request stops after the scope assertion and body build:
+ * the answer is `{ dryRun: true, method, path, body, headers }` — exactly what
+ * would have been sent, without the Authorization header, and nothing goes to
+ * the wire.
  */
 
 /**
@@ -78,10 +87,12 @@ export function deviceUrl(deviceId, ...segments) {
  *   body?: unknown,
  *   contentType?: string,
  *   headers?: Record<string,string>,
+ *   dryRun?: boolean,
  * }} request
- * @returns {Promise<{ status: number, headers: Headers, json: any }>}
+ * @returns {Promise<{ status: number, headers: Headers, json: any } | { dryRun: true, method: string, path: string, body: unknown, headers: object }>}
  * @throws {ScopeError} when the configured client(s) lack the required scope
- * @throws {AuthError} when the token exchange fails or the call is refused as unauthorized
+ * @throws {TailscaleError} TRANSPORT_UNAVAILABLE when the instance has no registered transport
+ * @throws {AuthError} when the token exchange fails
  * @throws {PolicyConflictError} on a 412 (ETag mismatch on a policy-file write)
  * @throws {ApiError} on any other non-2xx answer
  */
@@ -89,27 +100,45 @@ export async function restRequest(request) {
 	const settings = context.tailscale;
 	assertScope(request.access, request.scope, request.leaf);
 	const method = (request.method ?? "GET").toUpperCase();
+	const headers = {
+		"Accept": "application/json",
+		"User-Agent": settings.userAgent,
+		...(request.body !== undefined ? { "Content-Type": request.contentType ?? "application/json" } : {}),
+		...(request.headers ?? {})
+	};
+	if (request.dryRun) {
+		const target = new URL(request.url);
+		return { dryRun: true, method, path: `${target.pathname}${target.search}`, body: request.body, headers };
+	}
 	const init = {
 		method,
-		headers: {
-			"Accept": "application/json",
-			"User-Agent": settings.userAgent,
-			...(request.body !== undefined ? { "Content-Type": request.contentType ?? "application/json" } : {}),
-			...(request.headers ?? {})
-		},
+		headers,
 		body: request.body === undefined ? undefined : typeof request.body === "string" ? request.body : JSON.stringify(request.body)
 	};
+	const transport = transportsFor(settings.instance)?.rest ?? null;
+	if (!transport) {
+		throw new TailscaleError(
+			"TRANSPORT_UNAVAILABLE",
+			`${request.leaf}: the instance's REST transport is not registered (compose through createTailscale)`
+		);
+	}
 	let response;
 	try {
-		response = await settings.rest(request.url, init, request.access);
+		response = await transport(request.url, init, request.access, request.scope);
 	} catch (cause) {
-		// The transport closure's own errors are AuthErrors (the token exchange);
-		// rethrow them untouched. Anything else is a network failure.
-		if (cause?.name === "AuthError") throw cause;
+		// The transport closure's own errors are AuthErrors (the token exchange)
+		// and refusals (REST_URL_REFUSED); rethrow them untouched. The body read
+		// timing out and anything else is a network failure.
+		if (cause?.name === "AuthError" || cause?.code === "REST_URL_REFUSED") throw cause;
 		if (cause?.code === "AUTH_TOKEN_EXCHANGE_FAILED" || cause?.code === "AUTH_TOKEN_REJECTED") throw cause;
 		throw new ApiError("REST_REQUEST_FAILED", `${request.leaf}: the request to the API failed (network error or timeout)`, 0);
 	}
-	const text = await response.text();
+	let text;
+	try {
+		text = await withTimeout(response.text(), settings.timeoutMs);
+	} catch {
+		throw new ApiError("REST_REQUEST_FAILED", `${request.leaf}: the response body could not be read (network error or timeout)`, 0);
+	}
 	let json = null;
 	if (text.trim() !== "") {
 		try {

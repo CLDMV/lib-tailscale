@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -19,15 +19,14 @@ import { ConfigError } from "./errors.mjs";
  * @fileoverview Factory-config validation and normalization.
  *
  * The credential rule (binding): the secrets — both OAuth clients' id and
- * secret, and the token cache the exchange keeps — live in closures the
- * factory builds (`lib/auth-client.mjs`) and never enter the composed
- * context. The context carries only non-secret config: the tailnet, the API
- * base, the declared scopes (declared intent, not a credential), and the two
- * transport closures (`rest`, `localFetch`) whose closed-over secret state is
- * unreachable from the returned api — `context.get()` hands back the
- * functions, JSON.stringify drops them, inspect shows `[Function]`, and
- * nothing in the api object exposes a value. Nothing is read from the
- * environment; nothing is persisted.
+ * secret, and the token cache the exchange keeps — live in transport closures
+ * the factory builds (`lib/auth-client.mjs`), registered in the module-private
+ * per-instance registry (`lib/registry.mjs`) under an unforgeable per-instance
+ * key. The context carries only non-secret config plus that key — never a
+ * transport, never a closure over a credential (the r2 review's M1):
+ * `context.get()` hands back plain data, JSON.stringify drops the key,
+ * inspect shows a `Symbol()`, and nothing reachable from the api is callable
+ * with auth. Nothing is read from the environment; nothing is persisted.
  *
  * Config keys:
  *   tailnet    — the tailnet id for tailnet-scoped REST calls. Optional; the
@@ -121,7 +120,7 @@ export function validateConfig(config) {
  * @returns {{ tailnet: string, apiBase: string, timeoutMs: number, userAgent: string,
  *   clients: { read: { scopes: string[]|null, tags: string[]|null }|null,
  *              write: { scopes: string[]|null, tags: string[]|null }|null },
- *   localApiSocket: string|null }}
+ *   localApiConfigured: boolean, localApiSocket: string|null }}
  */
 export function buildContextSettings(config) {
 	const describe = (client) =>
@@ -137,6 +136,7 @@ export function buildContextSettings(config) {
 		timeoutMs: Number.isFinite(config.timeoutMs) && config.timeoutMs > 0 ? config.timeoutMs : 30000,
 		userAgent: typeof config.userAgent === "string" && config.userAgent !== "" ? config.userAgent : "@cldmv/lib-tailscale",
 		clients: { read: describe(config.oauth), write: describe(config.writeOauth) },
+		localApiConfigured: Boolean(config.localApi),
 		localApiSocket: typeof config.localApi?.socket === "string" ? config.localApi.socket : null
 	};
 }

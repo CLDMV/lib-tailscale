@@ -7,24 +7,29 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
-import { AuthError } from "./errors.mjs";
+import { AuthError, LocalError, ScopeError, TailscaleError } from "./errors.mjs";
+import { withTimeout } from "./timeout.mjs";
+import { LOCALAPI_ALLOWED_PATHS, LOCAL_API_HOST } from "./localapi-paths.mjs";
+import { pickClient } from "./scope-match.mjs";
 
 /**
  * @fileoverview The auth transport — where the credentials live. The factory
- * calls `createRestTransport` once per composed instance; the OAuth clients'
- * id and secret and the bearer-token cache are closed over and are reachable
- * only through the returned function. The composed context carries that
- * function (and the non-secret config), so the lib transports can send
- * requests without ever seeing a credential value — and nothing the returned
- * api exposes reads one back: `context.get()` hands back functions,
- * JSON.stringify drops them, util.inspect shows `[Function]` (tests assert
- * this — see tests/credentials.test.vitest.mjs).
+ * (`createTailscale`) calls `createRestTransport` and `createLocalTransport`
+ * once per composed instance; the OAuth clients' id and secret and the
+ * bearer-token cache are closed over here and registered in the module-private
+ * per-instance registry (lib/registry.mjs) under an unforgeable per-instance
+ * key. The composed context carries that key — NOT the closures (the r2
+ * review's M1: a transport on the context is one call away from sending the
+ * write token to any host and skipping the scope table). Nothing the returned
+ * api exposes reaches a credential value or a callable transport; the closures
+ * themselves additionally refuse anything outside their own rules (an
+ * off-origin REST URL, a LocalAPI path the leaves do not use).
  *
  * The token exchange is inside the library (decided, plan §6.2), grounded in
  * Tailscale's published OAuth docs (https://tailscale.com/kb/1215/oauth-clients,
@@ -38,15 +43,28 @@ import { AuthError } from "./errors.mjs";
  *     as the form body;
  *   - the response carries `{ access_token, token_type: "Bearer",
  *     expires_in: 3600, scope }`; the access token expires after one hour and
- *     cannot be extended, so it is re-requested shortly before expiry.
+ *     cannot be extended, so it is re-requested shortly before expiry. A
+ *     response without `expires_in` is cached for that documented hour.
  *
  * One in-flight exchange per client — concurrent callers share it. Tokens are
  * held in the closure only and never logged, never returned, never attached
  * to an error.
+ *
+ * Every credentialed fetch (the exchange and every REST call) sets
+ * `redirect: "manual"`: fetch's redirect following replays the Authorization
+ * header cross-origin in some stacks (undici keeps it), so a redirecting
+ * apiBase could otherwise walk the token off the configured origin. A 3xx
+ * answer surfaces as a typed ApiError instead.
  */
 
 /** How long before the documented expiry a cached token is treated as stale. */
 const EXPIRY_SKEW_MS = 60000;
+
+/** The documented token lifetime, used when the exchange answers no `expires_in`. */
+const DEFAULT_TOKEN_TTL_S = 3600;
+
+/** The path prefix every REST request the library sends lives under. */
+const REST_PREFIX = "/api/v2/";
 
 /**
  * Builds the per-instance REST transport closure.
@@ -62,13 +80,13 @@ const EXPIRY_SKEW_MS = 60000;
  * @returns {{ rest: (url: string, init: object, role: "read"|"write") => Promise<Response> }}
  */
 export function createRestTransport(auth) {
-	// The secret state: both clients and the per-client token cache. The read
-	// role falls back to the write client too — a write-scoped client includes
-	// its family's read access, so a writeOauth-only caller reads through it.
-	const clients = new Map([
-		["read", auth.oauth ?? auth.writeOauth],
-		["write", auth.writeOauth ?? auth.oauth]
-	]);
+	// The secret state: both clients and the per-client token cache. Client
+	// resolution follows the same rule as the scope assertion (lib/scopes.mjs's
+	// pickClient): the preferred candidate wins when it declares no scopes,
+	// else the first whose declared scopes satisfy the call's scope — so a
+	// read falls back to the write client when the primary's declarations lack
+	// the family (a write scope includes its family's read access).
+	const candidatesFor = (access) => (access === "write" ? [auth.writeOauth, auth.oauth] : [auth.oauth, auth.writeOauth]);
 	/** @type {Map<object, { accessToken: string|null, expiresAt: number, exchanging: Promise<string>|null }>} */
 	const tokens = new Map();
 
@@ -101,21 +119,30 @@ export function createRestTransport(auth) {
 			const basic = Buffer.from(`${clientConfig.clientId}:${clientConfig.clientSecret}`, "utf8").toString("base64");
 			let response;
 			try {
-				response = await auth.fetch(`${auth.apiBase}/api/v2/oauth/token`, {
-					method: "POST",
-					headers: {
-						"Authorization": `Basic ${basic}`,
-						"Content-Type": "application/x-www-form-urlencoded",
-						"Accept": "application/json",
-						"User-Agent": auth.userAgent
-					},
-					body: body.toString(),
-					signal: AbortSignal.timeout(auth.timeoutMs)
-				});
+				response = await withTimeout(
+					auth.fetch(`${auth.apiBase}${REST_PREFIX}oauth/token`, {
+						method: "POST",
+						redirect: "manual",
+						headers: {
+							"Authorization": `Basic ${basic}`,
+							"Content-Type": "application/x-www-form-urlencoded",
+							"Accept": "application/json",
+							"User-Agent": auth.userAgent
+						},
+						body: body.toString(),
+						signal: AbortSignal.timeout(auth.timeoutMs)
+					}),
+					auth.timeoutMs
+				);
 			} catch {
 				throw new AuthError("AUTH_TOKEN_EXCHANGE_FAILED", "the OAuth token exchange request failed (network error or timeout)");
 			}
-			const parsed = await response.json().catch(() => null);
+			let parsed;
+			try {
+				parsed = await withTimeout(response.json(), auth.timeoutMs);
+			} catch {
+				parsed = null;
+			}
 			if (!response.ok || !parsed || typeof parsed.access_token !== "string") {
 				// The body's message field names server-side problems (invalid_client,
 				// scope mismatch); the error carries the status and a fixed phrase —
@@ -127,7 +154,12 @@ export function createRestTransport(auth) {
 			}
 			const seconds = Number(parsed.expires_in);
 			state.accessToken = parsed.access_token;
-			state.expiresAt = Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 - EXPIRY_SKEW_MS : 0;
+			// No expires_in: the documented hour (the token still expires — caching
+			// it forever would ride a revoked token until the server says so).
+			state.expiresAt =
+				Number.isFinite(seconds) && seconds > 0
+					? Date.now() + seconds * 1000 - EXPIRY_SKEW_MS
+					: Date.now() + DEFAULT_TOKEN_TTL_S * 1000 - EXPIRY_SKEW_MS;
 			return state.accessToken;
 		})();
 		try {
@@ -137,38 +169,119 @@ export function createRestTransport(auth) {
 		}
 	}
 
+	/**
+	 * Drops one client's cached token (a 401 means the server no longer
+	 * accepts it — the next exchange mints a fresh one).
+	 * @param {object} clientConfig
+	 */
+	function forgetToken(clientConfig) {
+		const state = tokens.get(clientConfig);
+		if (state) {
+			state.accessToken = null;
+			state.expiresAt = 0;
+		}
+	}
+
 	return {
 		/**
-		 * Sends one authenticated REST request as the role's client. The init
-		 * carries the lib-built headers (no Authorization — the token is added
-		 * here, from the closure).
+		 * Sends one authenticated REST request as the client whose declared
+		 * scopes serve the call. The init carries the lib-built headers (no
+		 * Authorization — the token is added here, from the closure). The URL
+		 * must be the configured API base's own `/api/v2/` surface: the closure
+		 * is module-private, but it still refuses anything else, so a future
+		 * caller cannot walk the token off-origin. A 401 drops the cached token
+		 * and retries the exchange once.
 		 * @param {string} url
 		 * @param {object} init
-		 * @param {"read"|"write"} role
+		 * @param {"read"|"write"} access
+		 * @param {string} scope the call's required scope
 		 * @returns {Promise<Response>}
 		 */
-		rest: async (url, init, role) => {
-			const clientConfig = clients.get(role);
-			const token = await tokenFor(clientConfig);
-			return auth.fetch(url, {
-				...init,
-				headers: { ...init.headers, Authorization: `Bearer ${token}` },
-				signal: AbortSignal.timeout(auth.timeoutMs)
-			});
+		rest: async (url, init, access, scope) => {
+			let target;
+			try {
+				target = new URL(String(url));
+			} catch {
+				throw new TailscaleError(
+					"REST_URL_REFUSED",
+					`rest() sends only to the configured API base's /api/v2/ surface, not ${JSON.stringify(String(url))}`
+				);
+			}
+			const base = new URL(auth.apiBase);
+			if (
+				target.origin !== base.origin ||
+				!target.pathname.startsWith(base.pathname === "/" ? REST_PREFIX : `${base.pathname}${REST_PREFIX}`)
+			) {
+				throw new TailscaleError(
+					"REST_URL_REFUSED",
+					`rest() sends only to the configured API base's /api/v2/ surface (${base.origin}), not ${target.origin}${target.pathname}`
+				);
+			}
+			const clientConfig = pickClient(candidatesFor(access), scope);
+			if (!clientConfig) {
+				// Unreachable through the leaves (the scope assertion runs first);
+				// a direct call meets the same refusal.
+				throw new ScopeError(
+					access === "write" ? "SCOPE_WRITE_NOT_GRANTED" : "SCOPE_READ_NOT_GRANTED",
+					`the configured client(s) declared scopes that do not include ${scope}`
+				);
+			}
+			const send = async (token) =>
+				withTimeout(
+					auth.fetch(target.toString(), {
+						...init,
+						redirect: "manual",
+						headers: { ...init.headers, Authorization: `Bearer ${token}` },
+						signal: AbortSignal.timeout(auth.timeoutMs)
+					}),
+					auth.timeoutMs
+				);
+			let response = await send(await tokenFor(clientConfig));
+			if (response.status === 401) {
+				// The token was revoked or the exchange raced an invalidation:
+				// drop the cache, exchange fresh, retry once.
+				forgetToken(clientConfig);
+				response = await send(await tokenFor(clientConfig));
+			}
+			return response;
 		}
 	};
 }
 
 /**
  * Builds the per-instance LocalAPI transport closure — the Unix-socket fetch
- * the consumer injected, wrapped so the context exposes a function, not the
- * consumer's socket wiring.
+ * the consumer injected. The closure only sends to tailscaled's own LocalAPI
+ * host, and only to the exact paths the library's leaves use — logout, reset
+ * and every other lifecycle path are unreachable through it.
  * @param {{ fetch: typeof fetch, socket: string|null, timeoutMs: number }} localApi
  * @returns {{ localFetch: (url: string, init: object) => Promise<Response> } | null}
  */
 export function createLocalTransport(localApi) {
 	if (!localApi) return null;
 	return {
-		localFetch: (url, init) => localApi.fetch(url, { ...init, signal: AbortSignal.timeout(localApi.timeoutMs) })
+		localFetch: async (url, init) => {
+			let target;
+			try {
+				target = new URL(String(url));
+			} catch {
+				throw new LocalError("LOCALAPI_PATH_REFUSED", `localFetch() sends only to ${LOCAL_API_HOST}'s /localapi/v0/ surface`);
+			}
+			const prefix = `/localapi/v0/`;
+			if (
+				target.host !== LOCAL_API_HOST ||
+				target.protocol !== "http:" ||
+				!target.pathname.startsWith(prefix) ||
+				!LOCALAPI_ALLOWED_PATHS.has(target.pathname.slice(prefix.length))
+			) {
+				throw new LocalError(
+					"LOCALAPI_PATH_REFUSED",
+					`localFetch() only takes the LocalAPI paths the library's leaves use, not ${target.pathname}`
+				);
+			}
+			return withTimeout(
+				localApi.fetch(target.toString(), { ...init, signal: AbortSignal.timeout(localApi.timeoutMs) }),
+				localApi.timeoutMs
+			);
+		}
 	};
 }

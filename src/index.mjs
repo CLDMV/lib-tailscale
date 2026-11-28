@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -17,6 +17,7 @@ import slothlet from "@cldmv/slothlet";
 import { fileURLToPath } from "node:url";
 import { validateConfig, buildContextSettings } from "./lib/config.mjs";
 import { createRestTransport, createLocalTransport } from "./lib/auth-client.mjs";
+import { newInstanceKey, registerTransports } from "./lib/registry.mjs";
 
 /**
  * @fileoverview The library entry: `createTailscale` composes the library's
@@ -25,15 +26,18 @@ import { createRestTransport, createLocalTransport } from "./lib/auth-client.mjs
  * `api.slothlet.*` for management).
  *
  * The credential rule: the OAuth clients' id and secret and the bearer-token
- * cache live in closures this factory builds (lib/auth-client.mjs) and are
- * unreachable from the returned api. The composed context carries only
- * non-secret config plus those transport functions — `context.get()` hands
- * back the functions, JSON.stringify drops them, util.inspect shows
- * `[Function]`, and no leaf, error or report reads a credential value back.
- * Nothing is read from the environment; nothing is persisted. Each call
- * composes a fresh instance with its own token cache, so two `createTailscale`
- * instances in one process never share tokens or state (per-instance
- * credential isolation).
+ * cache live in transport closures this factory builds (lib/auth-client.mjs),
+ * registered in the module-private per-instance registry (lib/registry.mjs)
+ * under an unforgeable per-instance key. The composed context carries that key
+ * and the non-secret config — never a transport, never a closure over a
+ * credential (the r2 review's M1: a transport reachable through
+ * `context.get()` is one call away from sending the write token to any host
+ * and skipping the scope table). `context.get()` hands back plain data,
+ * JSON.stringify drops the key, util.inspect shows a `Symbol()`, and nothing
+ * reachable from the returned api is callable with auth. Nothing is read from
+ * the environment; nothing is persisted. Each call composes a fresh instance
+ * with its own token cache, so two `createTailscale` instances in one process
+ * never share tokens or state (per-instance credential isolation).
  *
  * The OAuth token exchange lives inside the library (decided, plan §6.2): the
  * consumer hands in a client id and secret per client, the library exchanges,
@@ -82,7 +86,7 @@ import { createRestTransport, createLocalTransport } from "./lib/auth-client.mjs
  *   tailscaled socket plus the socket path for reporting.
  * @returns {Promise<object>} the composed slothlet api — the library's leaves:
  *   `capabilities()`, `devices.list()`, `devices.routes.get()/.approve()`,
- *   `dns.get()`, `dns.splitRoutes.set()`, `policy.get()/.set()`,
+ *   `dns.get()`, `dns.split.routes.set()/.replace()`, `policy.get()/.set()`,
  *   `local.status()`, `local.prefs.patch()`.
  * @throws {ConfigError} on a missing fetch, a bad client shape, or a bad localApi
  *
@@ -96,7 +100,9 @@ import { createRestTransport, createLocalTransport } from "./lib/auth-client.mjs
  *   localApi: { socket: "/var/run/tailscale/tailscaled.socket", fetch: unixFetch },
  * });
  * await ts.devices.list();
- * await ts.dns.splitRoutes.set({ "homelab.example.com": ["100.64.178.1"] });
+ * // A dry run validates and returns what would be sent — no write goes out.
+ * await ts.dns.split.routes.set({ "homelab.example.com": ["100.64.0.1"] }, { dryRun: true });
+ * await ts.dns.split.routes.set({ "homelab.example.com": ["100.64.0.1"] });
  */
 export async function createTailscale(config = {}) {
 	// `oauth` / `writeOauth` may also arrive as a getter (sync or async) or a
@@ -109,20 +115,25 @@ export async function createTailscale(config = {}) {
 	if (writeOauth && typeof writeOauth.then === "function") writeOauth = await writeOauth;
 	validateConfig({ ...config, oauth, writeOauth });
 
-	// The secret state goes into the transport closures; the context gets only
-	// the functions and the non-secret settings.
+	// The secret state goes into the transport closures, registered in the
+	// module-private per-instance registry under an unforgeable key; the
+	// context gets only that key and the non-secret settings.
 	const settings = buildContextSettings({ ...config, oauth, writeOauth });
-	const restTransport = createRestTransport({
-		fetch: config.fetch,
-		oauth,
-		writeOauth,
-		apiBase: settings.apiBase,
-		timeoutMs: settings.timeoutMs,
-		userAgent: settings.userAgent
+	const instanceKey = newInstanceKey();
+	registerTransports(instanceKey, {
+		rest: createRestTransport({
+			fetch: config.fetch,
+			oauth,
+			writeOauth,
+			apiBase: settings.apiBase,
+			timeoutMs: settings.timeoutMs,
+			userAgent: settings.userAgent
+		}).rest,
+		localFetch:
+			createLocalTransport(
+				config.localApi ? { fetch: config.localApi.fetch, socket: config.localApi.socket ?? null, timeoutMs: settings.timeoutMs } : null
+			)?.localFetch ?? null
 	});
-	const localTransport = createLocalTransport(
-		config.localApi ? { fetch: config.localApi.fetch, socket: config.localApi.socket ?? null, timeoutMs: settings.timeoutMs } : null
-	);
 	return slothlet({
 		// A path string in node mode: the api/ folder next to this entry,
 		// resolved the same from src/ and from dist/.
@@ -131,8 +142,10 @@ export async function createTailscale(config = {}) {
 		context: {
 			tailscale: {
 				...settings,
-				rest: restTransport.rest,
-				localFetch: localTransport?.localFetch ?? null
+				// The per-instance key. A fresh Symbol — unforgeable, dropped by
+				// JSON.stringify, shown as Symbol() by inspect, and useless without
+				// the module-private registry. No transport rides the context.
+				instance: instanceKey
 			}
 		}
 	});
