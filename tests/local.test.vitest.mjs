@@ -15,7 +15,8 @@
 
 import { describe, expect, test } from "vitest";
 import { createTailscale } from "@cldmv/lib-tailscale";
-import { createMockUnixFetch, fixture } from "./helpers/mock-unix-fetch.mjs";
+import { createMockUnixFetch } from "./helpers/mock-unix-fetch.mjs";
+import { fixture } from "./helpers/mock-fetch.mjs";
 import { TAILNET, CLIENT_ID, CLIENT_SECRET } from "./helpers/routes.mjs";
 
 const LOCAL = { fetch: createMockUnixFetch([]), socket: "/var/run/tailscale/tailscaled.socket" };
