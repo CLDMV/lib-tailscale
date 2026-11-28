@@ -6,7 +6,7 @@
 #	@Email: <Shinrai@users.noreply.github.com>
 #	-----
 #	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
-#	@Last modified time: 2026-11-28T03:44:09-08:00 (1795866249)
+#	@Last modified time: 2026-11-28T15:11:29-08:00 (1795907489)
 #	-----
 #	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
 #
@@ -279,9 +279,10 @@ jobs:
             lint_command: ${{ github.event.inputs.lint_command || 'npm run lint --if-present' }}
             format_check_command: ${{ github.event.inputs.format_check_command || 'npm run format:check --if-present' }}
             # build:ci = lint + format:check + the per-module build; test:cjs then
-            # composes the BUILT package (dist/) so a missing or misplaced
-            # dist/api/** or dist/lib/** file fails CI, not just a local run.
-            build_command: "npm run build:ci && npm run test:cjs"
+            # composes the BUILT package (dist/) and test:dist runs the full
+            # vitest suite against dist/, so a missing or misplaced dist/api/**
+            # or dist/lib/** file fails CI, not just a local run.
+            build_command: "npm run build:ci && npm run test:cjs && npm run test:dist"
             # Optional build cache around every build step (matrix legs, type check, coverage) (expensive output such as
             # a compiled wasm module or a downloaded toolchain). The paths must be
             # gitignored. No paths = no cache. See docs/conventions/build-cache.md.
@@ -303,6 +304,9 @@ jobs:
             enable_coverage_badge: ${{ github.event.inputs.enable_coverage_badge != 'false' }}
             default_branch: ${{ github.event.inputs.default_branch || 'master' }} # Badge only pushed when a push lands on this branch
             coverage_command: ${{ github.event.inputs.coverage_command || 'npm run ci:coverage' }}
+            # The coverage legs run the real build (lint + format:check + the
+            # per-module build) before measuring — never a skip or a stub.
+            coverage_build_command: "npm run build:ci"
             coverage_summary_path: ${{ github.event.inputs.coverage_summary_path || 'coverage/coverage-summary.json' }}
             badges_branch: ${{ github.event.inputs.badges_branch || 'badges' }}
             badge_filename: ${{ github.event.inputs.badge_filename || 'coverage.json' }}

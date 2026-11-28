@@ -7,7 +7,7 @@
  *	@Email: <git+npm@cldmv.net>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:33-08:00 (1795907493)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -30,9 +30,17 @@ describe("engines and tooling wiring", () => {
 	});
 
 	test("tests run through @cldmv/vitest-runner (the npm scripts call the harness, never vitest directly)", () => {
-		expect(pkg.scripts.test).toBe("node tests/run-vitest.mjs");
+		// The layout doc's shape: `test` chains the vitest suite, the CJS entry
+		// check and the dist-mode suite; test:cjs and test:dist both build first.
+		expect(pkg.scripts.test).toBe("node tests/run-vitest.mjs && npm run test:cjs && npm run test:dist");
+		expect(pkg.scripts["test:cjs"]).toBe("npm run build && node --conditions=lib-tailscale-dev --test tests/cjs/");
+		expect(pkg.scripts["test:dist"]).toBe("npm run build && node tests/run-vitest.mjs --mode=dist");
 		expect(pkg.scripts.coverage).toBe("node tests/run-vitest.mjs --coverage-quiet");
-		expect(pkg.scripts["ci:coverage"]).toBe("npm run coverage");
+		expect(pkg.scripts["ci:coverage"]).toBe("npm run coverage && npm run test:cjs && npm run test:dist");
+		// The layout doc's entry shape.
+		expect(pkg.main).toBe("./dist/index.cjs");
+		expect(pkg.module).toBe("./dist/index.mjs");
+		expect(pkg.files).toContain("!dist/**/*.map");
 		const harness = readFileSync(path.join(root, "tests/run-vitest.mjs"), "utf8");
 		expect(harness).toContain('from "@cldmv/vitest-runner"');
 		// CLDMV standing convention: test files are named *.test.vitest.mjs.
@@ -50,6 +58,23 @@ describe("engines and tooling wiring", () => {
 		const config = readFileSync(path.join(root, ".configs/vitest.config.mjs"), "utf8");
 		expect(config).toContain('include: ["src/**"]');
 		expect(config).toContain("json-summary");
+	});
+
+	test("CI runs test:dist and builds before the coverage legs", () => {
+		const ci = readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
+		expect(ci).toContain('build_command: "npm run build:ci && npm run test:cjs && npm run test:dist"');
+		expect(ci).toContain('coverage_build_command: "npm run build:ci"');
+		const bundle = readFileSync(path.join(root, ".github/workflows/bundle-size.yml"), "utf8");
+		expect(bundle).toContain('build_command: "npm run build:ci"');
+		expect(bundle).toContain('dist_paths: "dist/**/*.mjs,dist/**/*.cjs"');
+	});
+
+	test("the recorder script is maintainer-only and nothing in the suite calls it", () => {
+		const pkg2 = pkg;
+		expect(pkg2.scripts["record:fixtures"]).toBe("node scripts/record-fixtures.mjs");
+		const script = readFileSync(path.join(root, "scripts/record-fixtures.mjs"), "utf8");
+		expect(script).toContain("MAINTAINER ONLY");
+		expect(script).toContain("assertAllowedRead");
 	});
 
 	test("every test file follows the *.test.vitest.mjs convention", () => {

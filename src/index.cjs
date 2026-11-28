@@ -7,7 +7,7 @@
  *	@Email: <git+npm@cldmv.net>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -33,6 +33,9 @@
  */
 "use strict";
 
+// Drop-in CommonJS entry for a CLDMV library (docs/conventions/package-layout.md).
+// Copy it as src/index.cjs and change only the package name and the Node.js floor in the message.
+
 if (!process.features?.require_module) {
 	const error = new Error(
 		`@cldmv/lib-tailscale: require() needs Node.js >=24.15.0 (this is ${process.version}). On older Node.js, load the package with import() instead.`
@@ -41,6 +44,8 @@ if (!process.features?.require_module) {
 	throw error;
 }
 
+// Same exports as `import`. One distinct exported value (aliases of it count once) comes back as that value,
+// so require(x)(...) works; anything else comes back as the module object ({ default, ...named }).
 const esm = require("./index.mjs");
 const values = new Set(
 	Object.keys(esm)

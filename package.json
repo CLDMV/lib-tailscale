@@ -50,22 +50,22 @@
 		"subnet-router",
 		"slothlet"
 	],
-	"main": "./src/index.cjs",
+	"main": "./dist/index.cjs",
+	"module": "./dist/index.mjs",
 	"exports": {
 		".": {
 			"lib-tailscale-dev": {
 				"import": "./src/index.mjs",
 				"require": "./src/index.cjs"
 			},
-			"default": {
-				"import": "./dist/index.mjs",
-				"require": "./dist/index.cjs"
-			}
+			"import": "./dist/index.mjs",
+			"require": "./dist/index.cjs"
 		},
 		"./package.json": "./package.json"
 	},
 	"files": [
 		"dist/",
+		"!dist/**/*.map",
 		"LICENSE",
 		"README.md"
 	],
@@ -74,12 +74,13 @@
 		"prepack": "npm run build",
 		"build": "node scripts/build.mjs",
 		"build:ci": "npm run lint && npm run format:check && npm run build",
-		"test": "node tests/run-vitest.mjs",
+		"test": "node tests/run-vitest.mjs && npm run test:cjs && npm run test:dist",
 		"test:watch": "vitest --config .configs/vitest.config.mjs",
-		"test:cjs": "node tests/cjs/entry.test.cjs",
-		"test:dist": "LIB_TAILSCALE_TEST_DIST=1 node tests/run-vitest.mjs",
+		"test:cjs": "npm run build && node --conditions=lib-tailscale-dev --test tests/cjs/",
+		"test:dist": "npm run build && node tests/run-vitest.mjs --mode=dist",
 		"coverage": "node tests/run-vitest.mjs --coverage-quiet",
-		"ci:coverage": "npm run coverage",
+		"ci:coverage": "npm run coverage && npm run test:cjs && npm run test:dist",
+		"record:fixtures": "node scripts/record-fixtures.mjs",
 		"lint": "eslint --config .configs/eslint.config.mjs .",
 		"lint:fix": "eslint --config .configs/eslint.config.mjs . --fix",
 		"format": "prettier --config .configs/.prettierrc --write .",

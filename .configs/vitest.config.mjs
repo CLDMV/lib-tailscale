@@ -7,7 +7,7 @@
  *	@Email: <git+npm@cldmv.net>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:36-08:00 (1795867536)
+ *	@Last modified time: 2026-11-28T15:11:29-08:00 (1795907489)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -25,41 +25,40 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // Tests import the package by name (`@cldmv/lib-tailscale`); the `lib-tailscale-dev`
 // condition resolves that to `src/` in a checkout and to `dist/` without it.
-// `npm run test:dist` (LIB_TAILSCALE_TEST_DIST=1) drops the condition so the
-// suite exercises the BUILT package instead.
-const distMode = process.env.LIB_TAILSCALE_TEST_DIST === "1";
-const condition = distMode ? {} : devCondition({ root: new URL("..", import.meta.url) });
-
-export default defineConfig(
-	mergeConfig(condition, {
-		root,
-		// Keep each leaf's relative `lib/` helpers per-instance under vitest
-		// (Node's own resolve hook never sees the imports vite resolves).
-		// Top-level `plugins` — inside `test` it is ignored.
-		plugins: [slothletInstanceImports()],
-		test: {
-			include: ["tests/**/*.test.vitest.mjs"],
-			exclude: ["node_modules"],
-			environment: "node",
-			// Inline slothlet so composed leaves are attributed in coverage
-			// (see slothlet docs/TESTING.md, "Fix 1: inline slothlet in your test config").
-			server: { deps: { inline: [/@cldmv\/slothlet/] } },
-			testTimeout: 30000,
-			hookTimeout: 30000,
-			// "dot" keeps CI logs to one character per test file instead of a full
-			// "RUN vX.Y.Z" + per-file pass/fail block for every file. The final
-			// "Test Files X passed" / "Tests Y passed" summary is unaffected.
-			reporters: ["dot"],
-			coverage: {
-				provider: "custom",
-				// The v8 provider, with the query slothlet puts on composed leaves
-				// stripped from their coverage keys (see coverage-provider.mjs).
-				customProviderModule: path.resolve(root, ".configs/coverage-provider.mjs"),
-				include: ["src/**"],
-				// The CJS shim is a require(esm) trampoline exercised by `test:cjs`, not the vitest suite.
-				exclude: ["**/*.json", "src/index.cjs"],
-				reporter: ["text", "html", "json-summary", "json"]
-			}
+// `npm run test:dist` (`--mode=dist`) drops the condition so the suite
+// exercises the BUILT package instead.
+const base = {
+	root,
+	// Keep each leaf's relative `lib/` helpers per-instance under vitest
+	// (Node's own resolve hook never sees the imports vite resolves).
+	// Top-level `plugins` — inside `test` it is ignored.
+	plugins: [slothletInstanceImports()],
+	test: {
+		include: ["tests/**/*.test.vitest.mjs"],
+		exclude: ["node_modules"],
+		environment: "node",
+		// Inline slothlet so composed leaves are attributed in coverage
+		// (see slothlet docs/TESTING.md, "Fix 1: inline slothlet in your test config").
+		server: { deps: { inline: [/@cldmv\/slothlet/] } },
+		testTimeout: 30000,
+		hookTimeout: 30000,
+		// "dot" keeps CI logs to one character per test file instead of a full
+		// "RUN vX.Y.Z" + per-file pass/fail block for every file. The final
+		// "Test Files X passed" / "Tests Y passed" summary is unaffected.
+		reporters: ["dot"],
+		coverage: {
+			provider: "custom",
+			// The v8 provider, with the query slothlet puts on composed leaves
+			// stripped from their coverage keys (see coverage-provider.mjs).
+			customProviderModule: path.resolve(root, ".configs/coverage-provider.mjs"),
+			include: ["src/**"],
+			// The CJS shim is a require(esm) trampoline exercised by `test:cjs`, not the vitest suite.
+			exclude: ["**/*.json", "src/index.cjs"],
+			reporter: ["text", "html", "json-summary", "json"]
 		}
-	})
+	}
+};
+
+export default defineConfig(({ mode }) =>
+	mode === "dist" ? base : mergeConfig(devCondition({ root: new URL("..", import.meta.url) }), base)
 );
