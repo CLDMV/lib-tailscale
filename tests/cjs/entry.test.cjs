@@ -39,7 +39,7 @@ const required = [
 	"api/devices/list.mjs",
 	"api/devices/get.mjs",
 	"api/devices/authorize.mjs",
-	"api/devices/name/set.mjs",
+	"api/devices/rename.mjs",
 	"api/devices/tags/set.mjs",
 	"api/devices/key/set.mjs",
 	"api/devices/routes/get.mjs",

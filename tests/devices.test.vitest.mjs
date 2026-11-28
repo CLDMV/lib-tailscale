@@ -79,7 +79,7 @@ describe("devices leaves", () => {
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: WRITE });
 		await ts.devices.authorize(DEVICE_ID);
 		await ts.devices.authorize(DEVICE_ID, false);
-		await ts.devices.name.set(DEVICE_ID, "gw-01-renamed.example.ts.net");
+		await ts.devices.rename(DEVICE_ID, "gw-01-renamed.example.ts.net");
 		await ts.devices.tags.set(DEVICE_ID, ["tag:gateway", "tag:server"]);
 		await ts.devices.key.set(DEVICE_ID, { keyExpiryDisabled: true });
 
@@ -96,7 +96,7 @@ describe("devices leaves", () => {
 	test("bad input is rejected before the wire", async () => {
 		const fetch = mockFetch();
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: WRITE });
-		await expect(ts.devices.name.set(DEVICE_ID, "  ")).rejects.toMatchObject({ code: "DEVICE_NAME_INVALID" });
+		await expect(ts.devices.rename(DEVICE_ID, "  ")).rejects.toMatchObject({ code: "DEVICE_NAME_INVALID" });
 		await expect(ts.devices.tags.set(DEVICE_ID, "tag:gateway")).rejects.toMatchObject({ code: "TAGS_INVALID" });
 		await expect(ts.devices.key.set(DEVICE_ID, { keyExpiryDisabled: "yes" })).rejects.toMatchObject({ code: "KEY_INVALID" });
 		await expect(ts.devices.routes.get("a/b")).rejects.toMatchObject({ code: "DEVICE_ID_INVALID" });

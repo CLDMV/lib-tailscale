@@ -61,7 +61,7 @@ export const LEAF_SCOPES = {
 	"devices.list": { access: "read", scope: "devices:core:read" },
 	"devices.get": { access: "read", scope: "devices:core:read" },
 	"devices.authorize": { access: "write", scope: "devices:core" },
-	"devices.name.set": { access: "write", scope: "devices:core" },
+	"devices.rename": { access: "write", scope: "devices:core" },
 	"devices.tags.set": { access: "write", scope: "devices:core" },
 	"devices.key.set": { access: "write", scope: "devices:core" },
 	"devices.routes.get": { access: "read", scope: "devices:routes:read" },

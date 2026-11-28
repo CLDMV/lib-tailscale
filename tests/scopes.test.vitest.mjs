@@ -44,7 +44,7 @@ describe("read/write scope separation", () => {
 			() => ts.devices.routes.approve("7000000000000001", ["10.0.0.0/23"]),
 			() => ts.dns.splitRoutes.set({ "homelab.example.com": ["100.64.178.1"] }),
 			() => ts.policy.set({ acls: [] }),
-			() => ts.devices.name.set("7000000000000001", "renamed.example.ts.net"),
+			() => ts.devices.rename("7000000000000001", "renamed.example.ts.net"),
 			() => ts.keys.create({})
 		]) {
 			await expect(attempt()).rejects.toMatchObject({ code: "SCOPE_WRITE_NOT_GRANTED" });
