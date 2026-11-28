@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:40-08:00 (1795867540)
+ *	@Last modified time: 2026-11-28T15:11:33-08:00 (1795907493)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -80,14 +80,14 @@ describe("local.prefs", () => {
 	test("patch sends a MaskedPrefs — the patched fields plus their Set flags", async () => {
 		const { fetch, ts: tsPromise } = localTs([{ method: "PATCH", path: "/localapi/v0/prefs", body: fixture("local/prefs-patched") }]);
 		const ts = await tsPromise;
-		const prefs = await ts.local.prefs.patch({ AdvertiseRoutes: ["10.0.0.0/23"] });
-		expect(prefs).toMatchObject({ AdvertiseRoutes: ["10.0.0.0/23"] });
+		const prefs = await ts.local.prefs.patch({ AdvertiseRoutes: ["192.0.2.0/24"] });
+		expect(prefs).toMatchObject({ AdvertiseRoutes: ["192.0.2.0/24"] });
 		const call = fetch.calls[0];
 		expect(call.method).toBe("PATCH");
 		expect(call.pathname).toBe("/localapi/v0/prefs");
 		const body = JSON.parse(call.body);
 		// Exactly the masked fields — no full-prefs ride-along, no unset fields.
-		expect(body).toEqual({ AdvertiseRoutes: ["10.0.0.0/23"], AdvertiseRoutesSet: true });
+		expect(body).toEqual({ AdvertiseRoutes: ["192.0.2.0/24"], AdvertiseRoutesSet: true });
 		await ts.slothlet.shutdown();
 	});
 
@@ -95,7 +95,7 @@ describe("local.prefs", () => {
 		const { ts: tsPromise } = localTs([{ method: "PATCH", path: "/localapi/v0/prefs", body: fixture("local/prefs-patched") }]);
 		const ts = await tsPromise;
 		await expect(ts.local.prefs.patch({ Egg: true })).rejects.toMatchObject({ code: "PREFS_FIELD_NOT_PATCHABLE" });
-		await expect(ts.local.prefs.patch({ AdvertiseRoutes: "10.0.0.0/23" })).rejects.toMatchObject({ code: "PREFS_FIELD_INVALID" });
+		await expect(ts.local.prefs.patch({ AdvertiseRoutes: "192.0.2.0/24" })).rejects.toMatchObject({ code: "PREFS_FIELD_INVALID" });
 		await expect(ts.local.prefs.patch({ NoStatefulFiltering: true })).rejects.toMatchObject({ code: "PREFS_FIELD_INVALID" });
 		await expect(ts.local.prefs.patch({})).rejects.toMatchObject({ code: "PREFS_PATCH_EMPTY" });
 		await expect(ts.local.prefs.patch(null)).rejects.toMatchObject({ code: "PREFS_PATCH_INVALID" });
@@ -130,6 +130,104 @@ describe("local.whois", () => {
 	});
 });
 
+describe("local.prefs.check (S5, the dry-run validator)", () => {
+	test("check sends the patch's fields without their Set flags and answers the validation", async () => {
+		const { fetch, ts: tsPromise } = localTs([{ method: "POST", path: "/localapi/v0/check-prefs", body: { error: "" } }]);
+		const ts = await tsPromise;
+		const check = await ts.local.prefs.check({ AdvertiseRoutes: ["192.0.2.0/24"] });
+		expect(check).toEqual({ valid: true, error: null });
+		const call = fetch.calls[0];
+		expect(call.method).toBe("POST");
+		expect(call.pathname).toBe("/localapi/v0/check-prefs");
+		// serveCheckPrefs decodes a plain ipn.Prefs — no Set flags ride.
+		expect(JSON.parse(call.body)).toEqual({ AdvertiseRoutes: ["192.0.2.0/24"] });
+		await ts.slothlet.shutdown();
+	});
+
+	test("a failed check is an answer, not an exception", async () => {
+		const { ts: tsPromise } = localTs([
+			{ method: "POST", path: "/localapi/v0/check-prefs", body: { error: "AdvertiseRoutes: invalid prefix" } }
+		]);
+		const ts = await tsPromise;
+		const check = await ts.local.prefs.check({ AdvertiseRoutes: ["not-a-prefix"] });
+		expect(check).toEqual({ valid: false, error: "AdvertiseRoutes: invalid prefix" });
+		await ts.slothlet.shutdown();
+	});
+});
+
+describe("local.ip.forwarding (S5)", () => {
+	test("an empty warning means forwarding is in order", async () => {
+		const { ts: tsPromise } = localTs([{ path: "/localapi/v0/check-ip-forwarding", body: { Warning: "" } }]);
+		const ts = await tsPromise;
+		const forwarding = await ts.local.ip.forwarding();
+		expect(forwarding).toEqual({ ok: true, warning: null });
+		await ts.slothlet.shutdown();
+	});
+
+	test("a warning surfaces as the answer", async () => {
+		const { ts: tsPromise } = localTs([
+			{ path: "/localapi/v0/check-ip-forwarding", body: { Warning: "IP forwarding is not enabled on eth0" } }
+		]);
+		const ts = await tsPromise;
+		const forwarding = await ts.local.ip.forwarding();
+		expect(forwarding).toEqual({ ok: false, warning: "IP forwarding is not enabled on eth0" });
+		await ts.slothlet.shutdown();
+	});
+});
+
+describe("local.dns.query (S5)", () => {
+	test("queries tailscaled's resolver with the documented query shape", async () => {
+		const { fetch, ts: tsPromise } = localTs([
+			{ path: "/localapi/v0/dns-query", body: { Bytes: "gf2AAQ==", Resolvers: [{ Addr: "192.0.2.53" }] } }
+		]);
+		const ts = await tsPromise;
+		const answer = await ts.local.dns.query("gw-01.example.ts.net", "A");
+		expect(answer).toEqual({ bytes: "gf2AAQ==", resolvers: [{ Addr: "192.0.2.53" }] });
+		const call = fetch.calls[0];
+		expect(call.pathname).toBe("/localapi/v0/dns-query");
+		expect(call.search).toBe("?name=gw-01.example.ts.net&type=A");
+		await ts.slothlet.shutdown();
+	});
+
+	test("a bad name is rejected before the wire", async () => {
+		const { ts: tsPromise } = localTs([{ path: "/localapi/v0/dns-query", body: { Bytes: "", Resolvers: [] } }]);
+		const ts = await tsPromise;
+		await expect(ts.local.dns.query("")).rejects.toMatchObject({ code: "DNS_QUERY_NAME_INVALID" });
+		await ts.slothlet.shutdown();
+	});
+});
+
+describe("local.prefs.patch dry run (M5)", () => {
+	test("a dry run validates through check-prefs and answers what would be sent — the PATCH does not go out", async () => {
+		const { fetch, ts: tsPromise } = localTs([
+			{ method: "POST", path: "/localapi/v0/check-prefs", body: { error: "" } },
+			{ method: "PATCH", path: "/localapi/v0/prefs", body: fixture("local/prefs-patched") }
+		]);
+		const ts = await tsPromise;
+		const answer = await ts.local.prefs.patch({ AdvertiseRoutes: ["192.0.2.0/24"] }, { dryRun: true });
+		expect(answer).toMatchObject({ dryRun: true, method: "PATCH", path: "/localapi/v0/prefs" });
+		expect(answer.body).toEqual({ AdvertiseRoutes: ["192.0.2.0/24"], AdvertiseRoutesSet: true });
+		// Only the validator POST went out; no PATCH.
+		expect(fetch.calls.map((call) => call.method)).toEqual(["POST"]);
+		await ts.slothlet.shutdown();
+	});
+
+	test("a dry run whose patch does not validate is a typed LocalError with no PATCH sent", async () => {
+		const { fetch, ts: tsPromise } = localTs([{ method: "POST", path: "/localapi/v0/check-prefs", body: { error: "bad prefs" } }]);
+		const ts = await tsPromise;
+		let thrown = null;
+		try {
+			await ts.local.prefs.patch({ WantRunning: true }, { dryRun: true });
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toMatchObject({ code: "LOCALAPI_ERROR" });
+		expect(thrown.message).toContain("bad prefs");
+		expect(fetch.calls.map((call) => call.method)).toEqual(["POST"]);
+		await ts.slothlet.shutdown();
+	});
+});
+
 describe("LocalAPI gating", () => {
 	test("LocalAPI leaves without localApi configured are typed errors", async () => {
 		const ts = await createTailscale({
@@ -142,6 +240,9 @@ describe("LocalAPI gating", () => {
 		await expect(ts.local.status()).rejects.toMatchObject({ code: "LOCALAPI_NOT_CONFIGURED" });
 		await expect(ts.local.prefs.get()).rejects.toMatchObject({ code: "LOCALAPI_NOT_CONFIGURED" });
 		await expect(ts.local.prefs.patch({ WantRunning: true })).rejects.toMatchObject({ code: "LOCALAPI_NOT_CONFIGURED" });
+		await expect(ts.local.prefs.check({ WantRunning: true })).rejects.toMatchObject({ code: "LOCALAPI_NOT_CONFIGURED" });
+		await expect(ts.local.ip.forwarding()).rejects.toMatchObject({ code: "LOCALAPI_NOT_CONFIGURED" });
+		await expect(ts.local.dns.query("gw-01.example.ts.net")).rejects.toMatchObject({ code: "LOCALAPI_NOT_CONFIGURED" });
 		await expect(ts.local.whois("100.64.0.3")).rejects.toMatchObject({ code: "LOCALAPI_NOT_CONFIGURED" });
 		await ts.slothlet.shutdown();
 	});

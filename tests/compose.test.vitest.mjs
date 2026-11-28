@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -29,7 +29,11 @@ describe("createTailscale composition", () => {
 		expect(typeof ts.devices.routes.get).toBe("function");
 		expect(typeof ts.devices.routes.approve).toBe("function");
 		expect(typeof ts.dns.get).toBe("function");
-		expect(typeof ts.dns.splitRoutes.set).toBe("function");
+		expect(typeof ts.dns.split.routes.set).toBe("function");
+		expect(typeof ts.dns.split.routes.replace).toBe("function");
+		expect(typeof ts.local.ip.forwarding).toBe("function");
+		expect(typeof ts.local.dns.query).toBe("function");
+		expect(typeof ts.local.prefs.check).toBe("function");
 		expect(typeof ts.policy.get).toBe("function");
 		expect(typeof ts.policy.set).toBe("function");
 		expect(typeof ts.local.status).toBe("function");
@@ -56,7 +60,8 @@ describe("createTailscale composition", () => {
 			nameservers: ["192.0.2.53", "198.51.100.53"],
 			searchPaths: ["homelab.example.com"],
 			magicDns: true,
-			splitRoutes: { "homelab.example.com": ["100.64.178.1"], "iot.example.com": ["192.0.2.53"] }
+			override: true,
+			splitRoutes: { "homelab.example.com": ["100.64.0.53"], "iot.example.com": ["192.0.2.53"] }
 		});
 
 		await ts.slothlet.shutdown();
