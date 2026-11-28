@@ -1,0 +1,5 @@
+{
+	"_source": "Tailscale API POST /api/v2/tailnet/{tailnet}/acl/validate failure answer — the ACL-test error body { message, data: [{ user, tests }] } per the official Go client (tailscale/tailscale-client-go-v2 policyfile.go Validate: 200 + empty body when the tests pass; a failing test is an error body) and tailscale/tailscale client/tailscale/acl.go's ACLTestError with ACLTestFailureSummary { user, tests } at commits f9e92a86 / d486755f. Actors are example.com names.",
+	"message": "policy tests failed",
+	"data": [{ "user": "tag:gateway", "tests": ["100.64.0.3:443"] }]
+}

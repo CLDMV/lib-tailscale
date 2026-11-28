@@ -1,0 +1,10 @@
+{
+	"_source": "Tailscale API POST /api/v2/tailnet/{tailnet}/keys answer — the created Key document (id, key, keyType, created, expires, description, capabilities) per the official Go client, tailscale/tailscale-client-go-v2 keys.go (Key struct) at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/keys.go. The key material below is a documentation placeholder, not a real key.",
+	"id": "k0999999999999999",
+	"key": "tskey-auth-DOCKEY0123456789abcdefghijklmnopqrstuvwxyz-0123456789abcdef",
+	"keyType": "auth",
+	"created": "2026-11-27T22:00:00Z",
+	"expires": "2026-12-27T22:00:00Z",
+	"description": "digby node bootstrap",
+	"capabilities": { "devices": { "create": { "reusable": true, "ephemeral": false, "preauthorized": true, "tags": ["tag:gateway"] } } }
+}

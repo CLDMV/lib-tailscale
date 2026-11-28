@@ -1,0 +1,4 @@
+{
+	"_source": "Tailscale API GET /api/v2/tailnet/{tailnet}/dns/nameservers — response { dns: [...] } per the official Go client, tailscale/tailscale-client-go-v2 dns.go (Nameservers decodes map[string][]string and returns resp[\"dns\"]) at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/dns.go. Nameservers are RFC 5737 documentation addresses.",
+	"dns": ["192.0.2.53", "198.51.100.53"]
+}

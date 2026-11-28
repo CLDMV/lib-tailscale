@@ -1,0 +1,14 @@
+{
+	"_source": "Tailscale API GET /api/v2/tailnet/{tailnet}/acl — the policy document itself as the JSON body, with the version in the ETag response header (not the body) per the official Go client, tailscale/tailscale-client-go-v2 policyfile.go (PolicyFileResource.Get reads header.Get(\"Etag\")) at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/policyfile.go. The ACL shape (acls with src/dst, tagOwners) follows the published policy file documentation; actors are example.com addresses.",
+	"acls": [
+		{
+			"action": "accept",
+			"src": ["tag:gateway"],
+			"dst": ["tag:server:443"]
+		}
+	],
+	"tagOwners": {
+		"tag:gateway": ["digby@example.com"],
+		"tag:server": ["tag:gateway"]
+	}
+}

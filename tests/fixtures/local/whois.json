@@ -1,0 +1,21 @@
+{
+	"_source": "tailscaled LocalAPI GET /localapi/v0/whois?addr=<addr> — the apitype.WhoIsResponse { Node, UserProfile, CapMap } per tailscale/tailscale at commit d486755f, client/tailscale/apitype/apitype.go (WhoIsResponse struct) and client/local/local.go (WhoIs builds \"/localapi/v0/whois?addr=\" + url.QueryEscape(remoteAddr)), https://github.com/tailscale/tailscale/blob/d486755f/client/tailscale/apitype/apitype.go. Node/UserProfile fields follow tailcfg.Node and tailcfg.UserProfile (tailcfg.go); names are example.ts.net / example.com documentation names.",
+	"Node": {
+		"ID": "7000000000000003",
+		"StableID": "n700000000000003",
+		"Name": "laptop-shared.example.ts.net.",
+		"User": 1003,
+		"KeyExpiry": "2026-12-27T20:00:00Z",
+		"Machine": "7000000000000103",
+		"Addresses": ["100.64.0.3"],
+		"Tags": ["tag:friend"],
+		"Online": true
+	},
+	"UserProfile": {
+		"ID": 1003,
+		"LoginName": "friend@example.com",
+		"DisplayName": "Example Friend",
+		"ProfilePicURL": ""
+	},
+	"CapMap": {}
+}

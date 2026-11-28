@@ -1,0 +1,28 @@
+{
+	"_source": "tailscaled LocalAPI GET /localapi/v0/status?peers=false — the ipnstate.Status JSON, fields marshaling under their Go names (Version, TUN, BackendState, AuthURL, TailscaleIPs, Self, Health, MagicDNSSuffix, CurrentTailnet, CertDomains, ...) per tailscale/tailscale at commit d486755f, ipn/ipnstate/ipnstate.go (Status struct) and client/local/local.go (Status/StatusWithoutPeers call \"/localapi/v0/status\"), https://github.com/tailscale/tailscale/blob/d486755f/ipn/ipnstate/ipnstate.go. PeerStatus fields (DNSName, TailscaleIPs, Online, Tags, ...) from the same file. All names example.ts.net; addresses 100.64.0.1 (Tailscale CGNAT documentation range).",
+	"Version": "1.90.4-tbb051d813",
+	"TUN": true,
+	"BackendState": "Running",
+	"AuthURL": "",
+	"TailscaleIPs": ["100.64.0.1"],
+	"Self": {
+		"ID": "7000000000000001",
+		"HostName": "gw-01",
+		"DNSName": "gw-01.example.ts.net.",
+		"TailscaleIPs": ["100.64.0.1"],
+		"Online": true,
+		"Tags": ["tag:gateway"],
+		"PrimaryRoutes": ["10.0.0.0/23"],
+		"OS": "linux",
+		"KeyExpiry": "2027-01-15T08:00:00Z"
+	},
+	"Health": [],
+	"MagicDNSSuffix": "example.ts.net",
+	"CurrentTailnet": {
+		"Name": "example.ts.net",
+		"MagicDNSSuffix": "example.ts.net",
+		"MagicDNSEnabled": true
+	},
+	"CertDomains": ["gw-01.example.ts.net"],
+	"ClientVersion": { "Major": "1", "Minor": "90", "Patch": "4", "Short": "1.90.4-tbb051d813" }
+}

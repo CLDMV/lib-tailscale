@@ -1,0 +1,7 @@
+{
+	"_source": "Tailscale OAuth token endpoint response — client-credentials grant per https://tailscale.com/kb/1215/oauth-clients (Tailscale OAuth token endpoint is POST /api/v2/oauth/token; the response example shows { access_token: tskey-..., token_type: Bearer, expires_in: 3600, scope: ... }; an access token expires after one hour). The token value here is a documentation placeholder, not a real token.",
+	"access_token": "tskey-DOC0123456789abcdefghijklmnopqrstuvwxyz",
+	"token_type": "Bearer",
+	"expires_in": 3600,
+	"scope": "devices:core:read dns:read"
+}

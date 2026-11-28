@@ -1,0 +1,4 @@
+{
+	"_source": "Tailscale API GET /api/v2/tailnet/{tailnet}/dns/searchpaths — response { searchPaths: [...] } per the official Go client, tailscale/tailscale-client-go-v2 dns.go (SearchPaths decodes map[string][]string and returns resp[\"searchPaths\"]) at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/dns.go.",
+	"searchPaths": ["homelab.example.com"]
+}

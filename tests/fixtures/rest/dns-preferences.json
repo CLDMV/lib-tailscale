@@ -1,0 +1,4 @@
+{
+	"_source": "Tailscale API GET /api/v2/tailnet/{tailnet}/dns/preferences — response { magicDNS: bool } per the official Go client, tailscale/tailscale-client-go-v2 dns.go (DNSPreferences struct, json:\"magicDNS\") at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/dns.go.",
+	"magicDNS": true
+}

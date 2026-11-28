@@ -1,0 +1,5 @@
+{
+	"_source": "Tailscale API POST /api/v2/device/{deviceId}/routes answer — SetRoutes 'Returns the updated list of enabled and advertised subnet routes in a *Routes object' per the official Go client, tailscale/tailscale-client-go-v2 devices.go at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/devices.go. RFC 5737 documentation prefixes.",
+	"advertisedRoutes": ["10.0.0.0/23", "192.0.2.0/24"],
+	"enabledRoutes": ["10.0.0.0/23"]
+}

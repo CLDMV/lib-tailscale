@@ -1,0 +1,4 @@
+{
+	"_source": "Tailscale API error body — APIError { message, data, status } per the official Go client, tailscale/tailscale-client-go-v2 client.go at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/client.go. The documented message for an invalid bearer token.",
+	"message": "access token is not valid"
+}

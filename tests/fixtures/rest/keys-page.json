@@ -1,0 +1,4 @@
+{
+	"_source": "Tailscale API GET /api/v2/tailnet/{tailnet}/keys — { keys: [...] }, only each key's identifier populated in the list, per the official Go client, tailscale/tailscale-client-go-v2 keys.go (KeysResource.List decodes map[string][]Key and returns resp[\"keys\"]; its doc comment: 'The only fields set for each [Key] will be its identifier') at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/keys.go.",
+	"keys": [{ "id": "k0123456789abcdef" }, { "id": "k0fedcba987654321" }]
+}

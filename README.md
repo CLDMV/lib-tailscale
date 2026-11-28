@@ -1,2 +1,57 @@
-# lib-tailscale
-Tailscale API and tailscaled LocalAPI client as a slothlet API
+# @cldmv/lib-tailscale
+
+Tailscale client library — the official REST API (api.tailscale.com) with the OAuth token exchange inside the library, tailscaled's LocalAPI over its Unix socket, and read/write scope separation. A slothlet API package: `createTailscale` composes the library's own slothlet instance over the package's `api/` and returns that api — the returned object **is** the library's slothlet api. Credentials and config enter through the factory and stay inside the library's own instance (per-instance credential isolation), so any project can use the library. It owns the protocol only — no policy, no Digby concepts.
+
+```js
+import { createTailscale } from "@cldmv/lib-tailscale";
+const ts = await createTailscale({
+	fetch, // the fetch the library uses for REST (and the token exchange); it never opens sockets itself
+	tailnet: "example.ts.net", // optional — the documented "-" shorthand is the default
+	oauth: { clientId, clientSecret, scopes: ["devices:core:read", "dns:read", "policy_file:read", "devices:routes:read"] }, // the read client
+	writeOauth: { clientId, clientSecret, scopes: ["dns", "policy_file", "devices:routes", "devices:core"] }, // the optional separate write client
+	localApi: { socket: "/var/run/tailscale/tailscaled.socket", fetch: unixFetch } // the LocalAPI over the Unix socket
+});
+await ts.capabilities(); // which scope families the configured clients serve, and how writes resolve
+await ts.devices.list(); // owned and shared-in (isExternal), with addresses, tags, lastSeen, user
+await ts.dns.get(); // nameservers, search paths, magicDns, splitRoutes
+await ts.dns.splitRoutes.set({ "homelab.example.com": ["100.64.178.1"] }); // PUT — a full replace
+await ts.devices.routes.get("7000000000000001");
+await ts.devices.routes.approve("7000000000000001", ["10.0.0.0/23"]); // POST — replaces the enabled set
+const { policy, etag } = await ts.policy.get();
+await ts.policy.set(policy, { ifMatch: etag }); // refused with a PolicyConflictError if the file changed
+await ts.local.status(); // the ipnstate.Status document (peers omitted by default)
+await ts.local.prefs.patch({ AdvertiseRoutes: ["10.0.0.0/23"] }); // the LocalAPI — needs the operator step
+```
+
+## Scope separation
+
+Read scopes and write scopes are separate clients or separately granted; the library never asks for more than the call needs — the token exchange requests exactly the scopes each client declares. A **read** leaf uses the primary client; a **write** leaf uses the separate `writeOauth` client when one is configured, else the primary client. When a client declares scopes, a leaf whose required scope is missing fails with a typed `ScopeError` **before any request is sent**; when a client declares no scopes, the token carries whatever the client was created with and the server decides. The leaf → scope mapping follows Tailscale's published scope table (`devices:core`, `devices:routes`, `dns`, `policy_file`, `auth_keys` — a write scope includes its family's read access; `all` / `all:read` cover everything).
+
+The OAuth token exchange lives inside the library: a documented client-credentials grant (`POST /api/v2/oauth/token`, Basic auth), the token cached per client and re-exchanged shortly before the documented one-hour expiry.
+
+## Credentials
+
+The client ids and secrets and the bearer tokens live in closures the factory builds — they are **not** in the composed context, and nothing the returned api exposes reads them back: `context.get()` hands back the transport functions, JSON.stringify drops them, util.inspect shows `[Function]`. They are never logged, never put in error messages or thrown objects, never written to disk, and never read from the environment. `oauth` / `writeOauth` may also arrive as a function (sync or async) or a promise — resolved once when the instance composes. Every failure is a typed error from `src/lib/errors.mjs` — `ConfigError`, `AuthError` (the token exchange), `ApiError`, `PolicyConflictError` (a stale `If-Match`, HTTP 412), `ScopeError`, `LocalError` — with `isTailscaleError(err)` as the type guard. The library never exits the process.
+
+## The two API paths
+
+The **REST API** (`api.tailscale.com/api/v2/...`) carries the tailnet: devices (list, get, authorize, rename, tags, key expiry, subnet routes), DNS (nameservers, search paths, MagicDNS, split DNS), the policy file (get, validate, set with ETag) and auth keys (list, create, delete). The **LocalAPI** (tailscaled's Unix socket, `http://local-tailscaled.sock/localapi/v0/...` over the injected socket fetch) carries the local node: status, whois, and prefs (read + the MaskedPrefs patch). The LocalAPI is local-trust — no OAuth client, no scopes; the OS-level tailscaled operator step is the consumer's deploy concern. `docs/api-coverage.md` inventories what is implemented and what is deliberately later.
+
+## Engines and the require form
+
+`engines.node` and `devEngines` are both `>=24.15.0` (slothlet-based floor). The package is ESM with a CommonJS shim: `require("@cldmv/lib-tailscale")` loads the ESM entry synchronously (Node's `require(esm)`) and returns the factory itself, so `require("@cldmv/lib-tailscale")({ fetch, ... })` works; on Node older than the floor it throws a typed `ERR_REQUIRE_ESM` pointing at `import()` instead.
+
+## In a checkout
+
+Tests run against `src/` through the `lib-tailscale-dev` condition (set it once per shell with `export NODE_OPTIONS=--conditions=lib-tailscale-dev`, or let the vitest config set it for the workers):
+
+| Run                                                        | Resolves to                                            |
+| ---------------------------------------------------------- | ------------------------------------------------------ |
+| `node app.mjs`                                             | `dist/index.mjs` (`ERR_MODULE_NOT_FOUND` if not built) |
+| `NODE_OPTIONS=--conditions=lib-tailscale-dev node app.mjs` | `src/index.mjs`                                        |
+
+`npm test` and `npm run coverage` go through `@cldmv/vitest-runner` (`tests/run-vitest.mjs`); the composed-leaf coverage is measured through the query-stripping provider in `.configs/coverage-provider.mjs`. `npm run build` builds `dist/` one file per module (slothlet scans the `api/` tree at runtime, so the build keeps it), copies `src/index.cjs` verbatim, `npm run test:cjs` composes the built package, and `npm run test:dist` runs the vitest suite against `dist/`. Fixtures under `tests/fixtures/` are hand-written from Tailscale's published documentation, the official Go clients' sources and tailscaled's own sources — each fixture's `_source` field names where its shapes come from; no fixture is captured from a live API or a live tailnet, and every name in them is an example.com / example.ts.net documentation name.
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).

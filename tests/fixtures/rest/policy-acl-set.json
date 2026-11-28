@@ -1,0 +1,19 @@
+{
+	"_source": "Tailscale API POST /api/v2/tailnet/{tailnet}/acl answer — the updated policy document (the new version in the ETag response header) per the official Go client, tailscale/tailscale-client-go-v2 policyfile.go at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/policyfile.go. Example.com actors.",
+	"acls": [
+		{
+			"action": "accept",
+			"src": ["tag:gateway"],
+			"dst": ["tag:server:443"]
+		},
+		{
+			"action": "accept",
+			"src": ["tag:gateway"],
+			"dst": ["10.0.0.0/23:*"]
+		}
+	],
+	"tagOwners": {
+		"tag:gateway": ["digby@example.com"],
+		"tag:server": ["tag:gateway"]
+	}
+}
