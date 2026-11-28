@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:38-08:00 (1795867538)
+ *	@Last modified time: 2026-11-28T15:11:31-08:00 (1795907491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -28,34 +28,39 @@ import { TailscaleError } from "../../../lib/errors.mjs";
  * advertises) is `local.prefs.patch({ AdvertiseRoutes })` — which needs the
  * operator step on the node, not a scope.
  *
- *   `await ts.devices.routes.approve("12345", ["10.0.0.0/23"]);`
- *   // { advertised: [...], enabled: ["10.0.0.0/23"] }
+ *   `await ts.devices.routes.approve("12345", ["192.0.2.0/24"]);`
+ *   // { advertised: [...], enabled: ["192.0.2.0/24"] }
  *
  * @param {string} deviceId the device's id
  * @param {string[]} prefixes the full enabled-prefix list (replaces, not merges)
- * @returns {Promise<{ advertised: string[], enabled: string[] }>} the updated route state
+ * @param {{ dryRun?: boolean }} [options] `dryRun: true` validates and returns
+ *   what would be sent — `{ dryRun: true, method, path, body, headers }` — and
+ *   sends no write
+ * @returns {Promise<{ advertised: string[], enabled: string[] } | { dryRun: true, method: string, path: string, body: unknown, headers: object }>} the updated route state, or the dry-run answer
  * @throws {ScopeError} when no configured client serves devices:routes
  * @throws {TailscaleError} DEVICE_ID_INVALID or ROUTES_INVALID on bad input
- * @throws {AuthError} on a token-exchange or unauthorized failure
+ * @throws {AuthError} on a token-exchange failure
  * @throws {ApiError} on any other non-2xx answer
  */
-export default async function approve(deviceId, prefixes) {
+export default async function approve(deviceId, prefixes, options = {}) {
 	if (!Array.isArray(prefixes) || prefixes.some((prefix) => typeof prefix !== "string" || prefix.trim() === "")) {
 		throw new TailscaleError(
 			"ROUTES_INVALID",
 			"devices.routes.approve needs an array of prefix strings (the full enabled list — the POST replaces it)"
 		);
 	}
-	const { json } = await restRequest({
+	const result = await restRequest({
 		method: "POST",
 		url: deviceUrl(deviceId, "routes"),
 		body: { routes: prefixes },
 		access: "write",
 		scope: "devices:routes",
-		leaf: "devices.routes.approve"
+		leaf: "devices.routes.approve",
+		dryRun: options?.dryRun === true
 	});
+	if (result.dryRun) return result;
 	return {
-		advertised: Array.isArray(json?.advertisedRoutes) ? json.advertisedRoutes : [],
-		enabled: Array.isArray(json?.enabledRoutes) ? json.enabledRoutes : []
+		advertised: Array.isArray(result.json?.advertisedRoutes) ? result.json.advertisedRoutes : [],
+		enabled: Array.isArray(result.json?.enabledRoutes) ? result.json.enabledRoutes : []
 	};
 }

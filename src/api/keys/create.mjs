@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:38-08:00 (1795867538)
+ *	@Last modified time: 2026-11-28T15:11:31-08:00 (1795907491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -38,13 +38,16 @@ import { TailscaleError } from "../../lib/errors.mjs";
  *   expirySeconds?: number,
  *   description?: string,
  * }} key
- * @returns {Promise<object>} the created key document (id, key, created, ...)
+ * @param {{ dryRun?: boolean }} [options] `dryRun: true` validates and returns
+ *   what would be sent — `{ dryRun: true, method, path, body, headers }` — and
+ *   sends no write; no key is minted, so the answer carries no key material
+ * @returns {Promise<object | { dryRun: true, method: string, path: string, body: unknown, headers: object }>} the created key document (id, key, created, ...), or the dry-run answer
  * @throws {ScopeError} when no configured client serves auth_keys
  * @throws {TailscaleError} KEY_INVALID on bad input
- * @throws {AuthError} on a token-exchange or unauthorized failure
+ * @throws {AuthError} on a token-exchange failure
  * @throws {ApiError} on any other non-2xx answer
  */
-export default async function create(key = {}) {
+export default async function create(key = {}, options = {}) {
 	if (typeof key !== "object" || key === null) {
 		throw new TailscaleError("KEY_INVALID", "keys.create needs a key description object");
 	}
@@ -65,13 +68,15 @@ export default async function create(key = {}) {
 		expirySeconds: Number.isFinite(key.expirySeconds) ? key.expirySeconds : undefined,
 		description: typeof key.description === "string" ? key.description : undefined
 	};
-	const { json } = await restRequest({
+	const result = await restRequest({
 		method: "POST",
 		url: tailnetUrl("keys"),
 		body,
 		access: "write",
 		scope: "auth_keys",
-		leaf: "keys.create"
+		leaf: "keys.create",
+		dryRun: options?.dryRun === true
 	});
-	return json ?? {};
+	if (result.dryRun) return result;
+	return result.json ?? {};
 }

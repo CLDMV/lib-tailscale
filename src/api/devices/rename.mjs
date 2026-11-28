@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:38-08:00 (1795867538)
+ *	@Last modified time: 2026-11-28T15:11:31-08:00 (1795907491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -31,22 +31,27 @@ import { TailscaleError } from "../../lib/errors.mjs";
  *
  * @param {string} deviceId the device's id
  * @param {string} name the new device name
- * @returns {Promise<void>}
+ * @param {{ dryRun?: boolean }} [options] `dryRun: true` validates and returns
+ *   what would be sent — `{ dryRun: true, method, path, body, headers }` — and
+ *   sends no write
+ * @returns {Promise<void | { dryRun: true, method: string, path: string, body: unknown, headers: object }>}
  * @throws {ScopeError} when no configured client serves devices:core
  * @throws {TailscaleError} DEVICE_ID_INVALID or DEVICE_NAME_INVALID on bad input
- * @throws {AuthError} on a token-exchange or unauthorized failure
+ * @throws {AuthError} on a token-exchange failure
  * @throws {ApiError} on any other non-2xx answer
  */
-export default async function rename(deviceId, name) {
+export default async function rename(deviceId, name, options = {}) {
 	if (typeof name !== "string" || name.trim() === "") {
 		throw new TailscaleError("DEVICE_NAME_INVALID", "devices.rename needs a non-empty device name");
 	}
-	await restRequest({
+	const result = await restRequest({
 		method: "POST",
 		url: deviceUrl(deviceId, "name"),
 		body: { name: name.trim() },
 		access: "write",
 		scope: "devices:core",
-		leaf: "devices.rename"
+		leaf: "devices.rename",
+		dryRun: options?.dryRun === true
 	});
+	if (result.dryRun) return result;
 }

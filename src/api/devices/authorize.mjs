@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:38-08:00 (1795867538)
+ *	@Last modified time: 2026-11-28T15:11:31-08:00 (1795907491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -25,19 +25,24 @@ import { deviceUrl, restRequest } from "../../lib/transport/rest.mjs";
  *
  * @param {string} deviceId the device's id
  * @param {boolean} [authorized] default true
- * @returns {Promise<void>}
+ * @param {{ dryRun?: boolean }} [options] `dryRun: true` validates and returns
+ *   what would be sent — `{ dryRun: true, method, path, body, headers }` — and
+ *   sends no write
+ * @returns {Promise<void | { dryRun: true, method: string, path: string, body: unknown, headers: object }>}
  * @throws {ScopeError} when no configured client serves devices:core
  * @throws {TailscaleError} DEVICE_ID_INVALID on a bad id
- * @throws {AuthError} on a token-exchange or unauthorized failure
+ * @throws {AuthError} on a token-exchange failure
  * @throws {ApiError} on any other non-2xx answer
  */
-export default async function authorize(deviceId, authorized = true) {
-	await restRequest({
+export default async function authorize(deviceId, authorized = true, options = {}) {
+	const result = await restRequest({
 		method: "POST",
 		url: deviceUrl(deviceId, "authorized"),
 		body: { authorized: authorized === true },
 		access: "write",
 		scope: "devices:core",
-		leaf: "devices.authorize"
+		leaf: "devices.authorize",
+		dryRun: options?.dryRun === true
 	});
+	if (result.dryRun) return result;
 }
