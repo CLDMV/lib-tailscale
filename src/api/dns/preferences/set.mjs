@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:38-08:00 (1795867538)
+ *	@Last modified time: 2026-11-28T15:11:31-08:00 (1795907491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -27,23 +27,28 @@ import { TailscaleError } from "../../../lib/errors.mjs";
  * The write needs the `dns` scope.
  *
  * @param {{ magicDns?: boolean }} preferences
- * @returns {Promise<{ magicDns: boolean }>} the preference as the API has it
+ * @param {{ dryRun?: boolean }} [options] `dryRun: true` validates and returns
+ *   what would be sent — `{ dryRun: true, method, path, body, headers }` — and
+ *   sends no write
+ * @returns {Promise<{ magicDns: boolean } | { dryRun: true, method: string, path: string, body: unknown, headers: object }>} the preference as the API has it, or the dry-run answer
  * @throws {ScopeError} when no configured client serves dns
  * @throws {TailscaleError} PREFERENCES_INVALID on bad input
- * @throws {AuthError} on a token-exchange or unauthorized failure
+ * @throws {AuthError} on a token-exchange failure
  * @throws {ApiError} on any other non-2xx answer
  */
-export default async function set(preferences = {}) {
+export default async function set(preferences = {}, options = {}) {
 	if (typeof preferences !== "object" || preferences === null || typeof preferences.magicDns !== "boolean") {
 		throw new TailscaleError("PREFERENCES_INVALID", "dns.preferences.set needs { magicDns: boolean }");
 	}
-	const { json } = await restRequest({
+	const result = await restRequest({
 		method: "POST",
 		url: tailnetUrl("dns", "preferences"),
 		body: { magicDNS: preferences.magicDns },
 		access: "write",
 		scope: "dns",
-		leaf: "dns.preferences.set"
+		leaf: "dns.preferences.set",
+		dryRun: options?.dryRun === true
 	});
-	return { magicDns: json?.magicDNS === true };
+	if (result.dryRun) return result;
+	return { magicDns: result.json?.magicDNS === true };
 }

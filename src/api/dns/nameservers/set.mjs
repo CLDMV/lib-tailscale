@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:38-08:00 (1795867538)
+ *	@Last modified time: 2026-11-28T15:11:31-08:00 (1795907491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -29,29 +29,34 @@ import { TailscaleError } from "../../../lib/errors.mjs";
  * The write needs the `dns` scope.
  *
  * @param {string[]} servers the full nameserver list (IP literals)
- * @returns {Promise<{ nameservers: string[], magicDns: boolean }>}
+ * @param {{ dryRun?: boolean }} [options] `dryRun: true` validates and returns
+ *   what would be sent — `{ dryRun: true, method, path, body, headers }` — and
+ *   sends no write
+ * @returns {Promise<{ nameservers: string[], magicDns: boolean } | { dryRun: true, method: string, path: string, body: unknown, headers: object }>} the new nameservers, or the dry-run answer
  * @throws {ScopeError} when no configured client serves dns
  * @throws {TailscaleError} NAMESERVERS_INVALID on bad input
- * @throws {AuthError} on a token-exchange or unauthorized failure
+ * @throws {AuthError} on a token-exchange failure
  * @throws {ApiError} on any other non-2xx answer
  */
-export default async function set(servers) {
+export default async function set(servers, options = {}) {
 	if (!Array.isArray(servers) || servers.some((server) => typeof server !== "string" || server.trim() === "")) {
 		throw new TailscaleError(
 			"NAMESERVERS_INVALID",
 			"dns.nameservers.set needs an array of nameserver strings (the full list — the POST replaces it)"
 		);
 	}
-	const { json } = await restRequest({
+	const result = await restRequest({
 		method: "POST",
 		url: tailnetUrl("dns", "nameservers"),
 		body: { dns: servers },
 		access: "write",
 		scope: "dns",
-		leaf: "dns.nameservers.set"
+		leaf: "dns.nameservers.set",
+		dryRun: options?.dryRun === true
 	});
+	if (result.dryRun) return result;
 	return {
-		nameservers: Array.isArray(json?.dns) ? json.dns : [],
-		magicDns: json?.magicDNS === true
+		nameservers: Array.isArray(result.json?.dns) ? result.json.dns : [],
+		magicDns: result.json?.magicDNS === true
 	};
 }
