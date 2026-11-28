@@ -77,7 +77,10 @@ export function createMockFetch(routes) {
 			if (!pathMatches) continue;
 			if (route.match && !route.match({ url: parsed, init, method })) continue;
 			const headers = new Headers(route.headers ?? {});
-			const body = route.body !== null && typeof route.body === "object" && !Array.isArray(route.body) ? { ...route.body } : route.body;
+			// Read route.body exactly once — a getter body (the token route counts
+			// its exchanges per read) must not multi-fire.
+			const served = route.body;
+			const body = served !== null && typeof served === "object" && !Array.isArray(served) ? { ...served } : served;
 			// `_source` is fixture provenance for the reader, not API data.
 			if (body && typeof body === "object" && !Array.isArray(body)) delete body._source;
 			const raw = body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body);

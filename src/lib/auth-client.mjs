@@ -62,9 +62,11 @@ const EXPIRY_SKEW_MS = 60000;
  * @returns {{ rest: (url: string, init: object, role: "read"|"write") => Promise<Response> }}
  */
 export function createRestTransport(auth) {
-	// The secret state: both clients and the per-client token cache.
+	// The secret state: both clients and the per-client token cache. The read
+	// role falls back to the write client too — a write-scoped client includes
+	// its family's read access, so a writeOauth-only caller reads through it.
 	const clients = new Map([
-		["read", auth.oauth],
+		["read", auth.oauth ?? auth.writeOauth],
 		["write", auth.writeOauth ?? auth.oauth]
 	]);
 	/** @type {Map<object, { accessToken: string|null, expiresAt: number, exchanging: Promise<string>|null }>} */
