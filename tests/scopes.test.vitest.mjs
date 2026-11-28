@@ -80,11 +80,11 @@ describe("read/write scope separation", () => {
 		});
 		const devices = await ts.devices.list();
 		expect(devices).toHaveLength(3);
+		await ts.devices.authorize("7000000000000001");
 
 		// Two exchanges: one per client (different credentials, so different tokens).
 		expect(fetch.calls.filter((call) => call.pathname === "/api/v2/oauth/token")).toHaveLength(2);
 		const readToken = fetch.calls.find((call) => call.pathname === "/api/v2/tailnet/example.ts.net/devices").headers.Authorization;
-		await ts.devices.authorize("7000000000000001");
 		const writeCall = fetch.calls.find((call) => call.pathname === "/api/v2/device/7000000000000001/authorized");
 		const writeToken = writeCall.headers.Authorization;
 		expect(readToken).toMatch(/^Bearer tskey-01-/);
@@ -158,12 +158,21 @@ describe("write leaves with only a write-scoped client configured", () => {
 		const routes = [
 			oauthTokenRoute(),
 			{
-				method: "POST",
+				method: "PUT",
 				path: "/api/v2/tailnet/example.ts.net/dns/split-dns",
 				status: 200,
 				body: { "homelab.example.com": ["100.64.178.1"] }
 			},
-			{ method: "GET", path: "/api/v2/tailnet/example.ts.net/dns/nameservers", status: 200, body: { dns: ["192.0.2.53"] } }
+			// dns.get composes four reads — all four must answer.
+			{ method: "GET", path: "/api/v2/tailnet/example.ts.net/dns/nameservers", status: 200, body: { dns: ["192.0.2.53"] } },
+			{ method: "GET", path: "/api/v2/tailnet/example.ts.net/dns/searchpaths", status: 200, body: { searchPaths: [] } },
+			{ method: "GET", path: "/api/v2/tailnet/example.ts.net/dns/preferences", status: 200, body: { magicDNS: false } },
+			{
+				method: "GET",
+				path: "/api/v2/tailnet/example.ts.net/dns/split-dns",
+				status: 200,
+				body: { "homelab.example.com": ["100.64.178.1"] }
+			}
 		];
 		const fetch = createMockFetch(routes);
 		const ts = await createTailscale({

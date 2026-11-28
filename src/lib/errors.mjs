@@ -19,7 +19,16 @@
  * never a credential. The OAuth client id and secret, the bearer token, and
  * the write client's values are deliberately absent from every message and
  * every attached field (tests assert this — see tests/credentials.test.vitest.mjs).
+ *
+ * The brand is a registry symbol, not instanceof: slothlet loads lib/ modules
+ * per instance, so a leaf's `ApiError` class and a caller's imported
+ * `ApiError` are different constructors — `instanceof` would answer false
+ * for a perfectly ordinary library error. `Symbol.for` is global, survives
+ * every module copy, and symbol keys are invisible to JSON.stringify.
  */
+
+/** The cross-instance brand: every TailscaleError carries this as true. */
+export const ERROR_BRAND = Symbol.for("cldmv.lib-tailscale.error");
 
 /**
  * Base class for every error this library throws.
@@ -33,6 +42,7 @@ export class TailscaleError extends Error {
 		super(message);
 		this.name = this.constructor.name;
 		this.code = code;
+		this[ERROR_BRAND] = true;
 	}
 }
 
@@ -67,10 +77,12 @@ export class ScopeError extends TailscaleError {}
 export class LocalError extends TailscaleError {}
 
 /**
- * True when the error came from this library.
+ * True when the error came from this library — the brand check, not
+ * instanceof (see the file header: slothlet's per-instance lib modules make
+ * instanceof across the api boundary unreliable).
  * @param {unknown} error
  * @returns {boolean}
  */
 export function isTailscaleError(error) {
-	return error instanceof TailscaleError;
+	return typeof error === "object" && error !== null && error[ERROR_BRAND] === true;
 }

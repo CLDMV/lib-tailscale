@@ -46,7 +46,14 @@ describe("typed errors", () => {
 				status: 200,
 				body: { access_token: "tskey-01-DOC", token_type: "Bearer", expires_in: 3600, scope: "dns:read" }
 			},
-			{ method: "GET", path: "/api/v2/tailnet/example.ts.net/dns/nameservers", status: 401, body: { message: "access token is not valid" } }
+			// All four dns reads answer 401 — dns.get fires them concurrently, so
+			// every one of them must reject the same way for a deterministic throw.
+			{
+				method: "GET",
+				path: new RegExp("/api/v2/tailnet/example.ts.net/dns/"),
+				status: 401,
+				body: { message: "access token is not valid" }
+			}
 		];
 		const { createMockFetch } = await import("./helpers/mock-fetch.mjs");
 		const fetch = createMockFetch(routes);
@@ -61,7 +68,9 @@ describe("typed errors", () => {
 		} catch (error) {
 			thrown = error;
 		}
-		expect(thrown).toBeInstanceOf(ApiError);
+		// The brand check, not instanceof: slothlet loads lib/ per instance, so
+		// the leaf's ApiError class is a different constructor from this test's.
+		expect(isTailscaleError(thrown)).toBe(true);
 		expect(thrown).toMatchObject({ code: "REST_UNAUTHORIZED", status: 401 });
 		expect(thrown.message).toContain("access token is not valid");
 		await ts.slothlet.shutdown();
@@ -76,8 +85,9 @@ describe("typed errors", () => {
 				status: 200,
 				body: { access_token: "tskey-01-DOC", token_type: "Bearer", expires_in: 3600 }
 			},
-			{ method: "GET", path: "/api/v2/tailnet/example.ts.net/dns/preferences", status: 403, body: { message: "not allowed" } },
-			{ method: "GET", path: "/api/v2/tailnet/example.ts.net/dns/searchpaths", status: 500, rawBody: undefined }
+			// All four dns reads answer 403 — dns.get fires them concurrently, so
+			// every one of them must reject the same way for a deterministic throw.
+			{ method: "GET", path: new RegExp("/api/v2/tailnet/example.ts.net/dns/"), status: 403, body: { message: "not allowed" } }
 		]);
 		const ts = await createTailscale({
 			fetch,

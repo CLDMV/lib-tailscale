@@ -53,7 +53,9 @@ describe("the OAuth token exchange lives inside the library", () => {
 			tailnet: TAILNET,
 			oauth: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, scopes: ["auth_keys"], tags: ["tag:gateway"] }
 		});
-		await ts.devices.list();
+		// A keys leaf (the declared scope's own family — the write scope includes
+		// its read); devices.list would be refused: a different family.
+		await ts.keys.list();
 		const { params } = tokenRequestOf(fetch);
 		expect(params.get("scope")).toBe("auth_keys");
 		expect(params.get("tags")).toBe("tag:gateway");
