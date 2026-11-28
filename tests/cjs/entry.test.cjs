@@ -7,7 +7,7 @@
  *	@Email: <git+npm@cldmv.net>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -46,9 +46,10 @@ const required = [
 	"api/devices/routes/approve.mjs",
 	"api/dns/get.mjs",
 	"api/dns/nameservers/set.mjs",
-	"api/dns/search-paths/set.mjs",
+	"api/dns/search/paths/set.mjs",
 	"api/dns/preferences/set.mjs",
-	"api/dns/split-routes/set.mjs",
+	"api/dns/split/routes/set.mjs",
+	"api/dns/split/routes/replace.mjs",
 	"api/policy/get.mjs",
 	"api/policy/set.mjs",
 	"api/policy/validate.mjs",
@@ -59,11 +60,19 @@ const required = [
 	"api/local/whois.mjs",
 	"api/local/prefs/get.mjs",
 	"api/local/prefs/patch.mjs",
+	"api/local/prefs/check.mjs",
+	"api/local/ip/forwarding.mjs",
+	"api/local/dns/query.mjs",
 	"lib/config.mjs",
 	"lib/errors.mjs",
 	"lib/auth-client.mjs",
 	"lib/scopes.mjs",
+	"lib/scope-match.mjs",
+	"lib/localapi-paths.mjs",
 	"lib/prefs.mjs",
+	"lib/registry.mjs",
+	"lib/timeout.mjs",
+	"lib/policy-validate.mjs",
 	"lib/transport/rest.mjs",
 	"lib/transport/local.mjs"
 ];
@@ -112,7 +121,7 @@ const fetch = async (url, _) => {
 	const caps = await ts.capabilities();
 	assert.strictEqual(caps.writes, "primary");
 	const dns = await ts.dns.get();
-	assert.deepStrictEqual(dns, { nameservers: [], searchPaths: [], magicDns: true, splitRoutes: {} });
+	assert.deepStrictEqual(dns, { nameservers: [], searchPaths: [], magicDns: true, override: null, splitRoutes: {} });
 	assert.ok(called >= 3, `expected the exchange and the reads to go through the injected fetch, got ${called} calls`);
 	await ts.slothlet.shutdown();
 	console.log("test:cjs: dist/ composes and serves the api");

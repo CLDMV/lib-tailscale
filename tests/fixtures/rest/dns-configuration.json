@@ -1,0 +1,7 @@
+{
+	"_source": "Tailscale API GET /api/v2/tailnet/{tailnet}/dns/configuration — the ALPHA endpoint (the official Go client's DNSResource.Configuration, marked 'WARNING - this is currently in alpha and subject to change'): the DNSConfiguration shape { nameservers: [{ address, useWithExitNode }], splitDNS: { domain: [resolver] }, searchPaths, preferences: { overrideLocalDNS, magicDNS } } per tailscale/tailscale-client-go-v2 dns.go (DNSConfiguration, DNSConfigurationResolver, DNSConfigurationPreferences) at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/dns.go. Names and addresses are example.com / example.ts.net documentation names.",
+	"preferences": { "magicDNS": true, "overrideLocalDNS": true },
+	"nameservers": [{ "address": "192.0.2.53", "useWithExitNode": true }],
+	"searchPaths": ["homelab.example.com"],
+	"splitDNS": { "homelab.example.com": [{ "address": "100.64.0.1" }] }
+}

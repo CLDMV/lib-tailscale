@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:33-08:00 (1795907493)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -113,6 +113,23 @@ export function restRoutes(options = {}) {
 		path: `/api/v2/tailnet/${TAILNET}/dns/split-dns`,
 		body: options.splitDnsSet === false ? fixture("rest/dns-split-dns") : fixture("rest/dns-split-dns-set")
 	});
+	// The PATCH merge answers the stored map with the request's domains merged
+	// in — the merge is server-side; the test asserts the request body.
+	const stored = fixture("rest/dns-split-dns");
+	let patched = { ...stored };
+	routes.push({
+		method: "PATCH",
+		path: `/api/v2/tailnet/${TAILNET}/dns/split-dns`,
+		match: ({ init }) => {
+			patched = { ...stored, ...JSON.parse(init.body ?? "{}") };
+			return true;
+		},
+		get body() {
+			return patched;
+		}
+	});
+	// The alpha DNS configuration endpoint (M7).
+	routes.push({ method: "GET", path: `/api/v2/tailnet/${TAILNET}/dns/configuration`, body: fixture("rest/dns-configuration") });
 	routes.push({
 		method: "GET",
 		path: `/api/v2/tailnet/${TAILNET}/acl`,
