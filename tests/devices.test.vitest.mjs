@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:39-08:00 (1795867539)
+ *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -56,19 +56,19 @@ describe("devices leaves", () => {
 		const fetch = mockFetch();
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: WRITE });
 		const before = await ts.devices.routes.get(DEVICE_ID);
-		expect(before).toEqual({ advertised: ["10.0.0.0/23", "192.0.2.0/24"], enabled: [] });
+		expect(before).toEqual({ advertised: ["192.0.2.0/24", "198.51.100.0/24"], enabled: [] });
 
-		const after = await ts.devices.routes.approve(DEVICE_ID, ["10.0.0.0/23"]);
-		expect(after).toEqual({ advertised: ["10.0.0.0/23", "192.0.2.0/24"], enabled: ["10.0.0.0/23"] });
+		const after = await ts.devices.routes.approve(DEVICE_ID, ["192.0.2.0/24"]);
+		expect(after).toEqual({ advertised: ["192.0.2.0/24", "198.51.100.0/24"], enabled: ["192.0.2.0/24"] });
 		const approveCall = fetch.calls.find((call) => call.method === "POST" && call.pathname === `/api/v2/device/${DEVICE_ID}/routes`);
-		expect(JSON.parse(approveCall.body)).toEqual({ routes: ["10.0.0.0/23"] });
+		expect(JSON.parse(approveCall.body)).toEqual({ routes: ["192.0.2.0/24"] });
 		await ts.slothlet.shutdown();
 	});
 
 	test("routes.approve validates its input", async () => {
 		const fetch = mockFetch();
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: WRITE });
-		await expect(ts.devices.routes.approve(DEVICE_ID, "10.0.0.0/23")).rejects.toMatchObject({ code: "ROUTES_INVALID" });
+		await expect(ts.devices.routes.approve(DEVICE_ID, "192.0.2.0/24")).rejects.toMatchObject({ code: "ROUTES_INVALID" });
 		await expect(ts.devices.routes.approve(DEVICE_ID, [42])).rejects.toMatchObject({ code: "ROUTES_INVALID" });
 		expect(fetch.calls.filter((call) => call.method === "POST")).toHaveLength(0);
 		await ts.slothlet.shutdown();

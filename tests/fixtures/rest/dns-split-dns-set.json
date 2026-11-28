@@ -1,4 +1,4 @@
 {
 	"_source": "Tailscale API PUT /api/v2/tailnet/{tailnet}/dns/split-dns — SetSplitDNS sends the bare map as the body and fully replaces the underlying data structure; the documented answer for the replace is the (empty) success body, and the GET answers the bare map — per the official Go client, tailscale/tailscale-client-go-v2 dns.go at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/dns.go. Example.com documentation names; RFC 5737 nameserver addresses.",
-	"homelab.example.com": ["100.64.178.1"]
+	"homelab.example.com": ["100.64.0.53"]
 }

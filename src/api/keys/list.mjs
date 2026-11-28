@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:38-08:00 (1795867538)
+ *	@Last modified time: 2026-11-28T15:11:31-08:00 (1795907491)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -28,7 +28,7 @@ import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
  * @param {{ all?: boolean }} [options]
  * @returns {Promise<object[]>} the key list (identifiers only)
  * @throws {ScopeError} when no configured client serves auth_keys:read
- * @throws {AuthError} on a token-exchange or unauthorized failure
+ * @throws {AuthError} on a token-exchange failure
  * @throws {ApiError} on any other non-2xx answer
  */
 export default async function list(options = {}) {

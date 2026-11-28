@@ -15,7 +15,7 @@
 	"Hostname": "gw-01",
 	"NotepadURLs": false,
 	"ForceDaemon": false,
-	"AdvertiseRoutes": ["10.0.0.0/23"],
+	"AdvertiseRoutes": ["192.0.2.0/24"],
 	"AdvertiseServices": [],
 	"NoSNAT": false,
 	"NetfilterMode": "on",

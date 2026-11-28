@@ -1,5 +1,5 @@
 {
 	"_source": "Tailscale API GET /api/v2/tailnet/{tailnet}/dns/split-dns — the response is the bare split-DNS map (SplitDNSResponse = map[string][]string, decoded directly) per the official Go client, tailscale/tailscale-client-go-v2 dns.go (SplitDNS()) at commit f9e92a86, https://github.com/tailscale/tailscale-client-go-v2/blob/f9e92a86/dns.go. Domains are example.com documentation names; nameserver addresses are RFC 5737.",
-	"homelab.example.com": ["100.64.178.1"],
+	"homelab.example.com": ["100.64.0.53"],
 	"iot.example.com": ["192.0.2.53"]
 }

@@ -12,7 +12,7 @@
 		"TailscaleIPs": ["100.64.0.1"],
 		"Online": true,
 		"Tags": ["tag:gateway"],
-		"PrimaryRoutes": ["10.0.0.0/23"],
+		"PrimaryRoutes": ["192.0.2.0/24"],
 		"OS": "linux",
 		"KeyExpiry": "2027-01-15T08:00:00Z"
 	},

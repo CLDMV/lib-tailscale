@@ -17,7 +17,7 @@
 			"expires": "2027-01-15T08:00:00Z",
 			"authorized": true,
 			"isExternal": false,
-			"machineKey": "nodekey:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			"machineKey": "mkey:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			"nodeKey": "nodekey:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 			"blocksIncomingConnections": false,
 			"addresses": ["100.64.0.1"]
@@ -38,7 +38,7 @@
 			"expires": "2026-12-01T08:00:00Z",
 			"authorized": true,
 			"isExternal": false,
-			"machineKey": "nodekey:1111111111111111111111111111111111111111111111111111111111111111",
+			"machineKey": "mkey:1111111111111111111111111111111111111111111111111111111111111111",
 			"nodeKey": "nodekey:2222222222222222222222222222222222222222222222222222222222222222",
 			"blocksIncomingConnections": false,
 			"addresses": ["100.64.0.2"]

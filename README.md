@@ -13,25 +13,30 @@ const ts = await createTailscale({
 });
 await ts.capabilities(); // which scope families the configured clients serve, and how writes resolve
 await ts.devices.list(); // owned and shared-in (isExternal), with addresses, tags, lastSeen, user
-await ts.dns.get(); // nameservers, search paths, magicDns, splitRoutes
-await ts.dns.splitRoutes.set({ "homelab.example.com": ["100.64.178.1"] }); // PUT — a full replace
+await ts.dns.get(); // nameservers, search paths, magicDns, override (the alpha dns/configuration), splitRoutes
+await ts.dns.split.routes.set({ "homelab.example.com": ["100.64.0.53"] }); // PATCH — a per-domain merge; other routes untouched
+await ts.dns.split.routes.replace({ "homelab.example.com": ["100.64.0.53"] }); // PUT — the full map, replaced
+await ts.dns.search.paths.set(["homelab.example.com"]);
 await ts.devices.routes.get("7000000000000001");
-await ts.devices.routes.approve("7000000000000001", ["10.0.0.0/23"]); // POST — replaces the enabled set
+await ts.devices.routes.approve("7000000000000001", ["192.0.2.0/24"]); // POST — replaces the enabled set
 const { policy, etag } = await ts.policy.get();
 await ts.policy.set(policy, { ifMatch: etag }); // refused with a PolicyConflictError if the file changed
+await ts.policy.set(nextPolicy, { dryRun: true }); // validates (POST /acl/validate) and returns what would be sent — no write
+await ts.local.ip.forwarding(); // the subnet-router prerequisite: { ok, warning }
+await ts.local.dns.query("gw-01.example.ts.net"); // what tailscaled's resolver answers — the split-routes-answered check
 await ts.local.status(); // the ipnstate.Status document (peers omitted by default)
-await ts.local.prefs.patch({ AdvertiseRoutes: ["10.0.0.0/23"] }); // the LocalAPI — needs the operator step
+await ts.local.prefs.patch({ AdvertiseRoutes: ["192.0.2.0/24"] }); // the LocalAPI — needs the operator step
 ```
 
 ## Scope separation
 
-Read scopes and write scopes are separate clients or separately granted; the library never asks for more than the call needs — the token exchange requests exactly the scopes each client declares. A **read** leaf uses the primary client; a **write** leaf uses the separate `writeOauth` client when one is configured, else the primary client. When a client declares scopes, a leaf whose required scope is missing fails with a typed `ScopeError` **before any request is sent**; when a client declares no scopes, the token carries whatever the client was created with and the server decides. The leaf → scope mapping follows Tailscale's published scope table (`devices:core`, `devices:routes`, `dns`, `policy_file`, `auth_keys` — a write scope includes its family's read access; `all` / `all:read` cover everything).
+Read scopes and write scopes are separate clients or separately granted; the library never asks for more than the call needs — the token exchange requests exactly the scopes each client declares. A **read** leaf uses the primary client (falling back to the write client when the primary's declared scopes lack the family — a write scope includes its family's read access); a **write** leaf uses the separate `writeOauth` client when one is configured, else the primary client. When a client declares scopes, a leaf whose required scope is missing fails with a typed `ScopeError` **before any request is sent**; when a client declares no scopes, the token carries whatever the client was created with and the server decides. The leaf → scope mapping follows Tailscale's published scope table (`devices:core`, `devices:routes`, `dns`, `policy_file`, `auth_keys` — a write scope includes its family's read access; `all` / `all:read` cover everything).
 
-The OAuth token exchange lives inside the library: a documented client-credentials grant (`POST /api/v2/oauth/token`, Basic auth), the token cached per client and re-exchanged shortly before the documented one-hour expiry.
+The OAuth token exchange lives inside the library: a documented client-credentials grant (`POST /api/v2/oauth/token`, Basic auth), the token cached per client and re-exchanged shortly before the documented one-hour expiry (a response without `expires_in` is cached for that documented hour, and a REST 401 drops the cached token and re-exchanges once). Every write leaf takes `{ dryRun: true }`: it validates (through the read-only `POST /acl/validate` for `policy.set`, the LocalAPI `POST check-prefs` for `local.prefs.patch`) and returns `{ dryRun: true, method, path, body, headers }` — what would have been sent, without any credential — and sends no write.
 
 ## Credentials
 
-The client ids and secrets and the bearer tokens live in closures the factory builds — they are **not** in the composed context, and nothing the returned api exposes reads them back: `context.get()` hands back the transport functions, JSON.stringify drops them, util.inspect shows `[Function]`. They are never logged, never put in error messages or thrown objects, never written to disk, and never read from the environment. `oauth` / `writeOauth` may also arrive as a function (sync or async) or a promise — resolved once when the instance composes. Every failure is a typed error from `src/lib/errors.mjs` — `ConfigError`, `AuthError` (the token exchange), `ApiError`, `PolicyConflictError` (a stale `If-Match`, HTTP 412), `ScopeError`, `LocalError` — with `isTailscaleError(err)` as the type guard. The library never exits the process.
+The client ids and secrets and the bearer tokens live in transport closures the factory builds, registered in a module-private per-instance registry (`src/lib/registry.mjs`) under an unforgeable per-instance key — they are **not** in the composed context, and nothing the returned api exposes can reach them: `context.get()` hands back plain non-secret config plus that key (a `Symbol`, dropped by JSON.stringify, shown as `Symbol()` by util.inspect), and no function on the context is callable with auth — the transport closures are reachable only from the library's own lib modules, and each closure additionally refuses anything outside its own rules (a REST URL off the configured API base's `/api/v2/` surface; any LocalAPI path the leaves do not use — `logout`, `reset-auth` and the other lifecycle paths are unreachable through the library). Every credentialed fetch sets `redirect: "manual"`, so a redirecting api base cannot walk a token off the configured origin. They are never logged, never put in error messages or thrown objects, never written to disk, and never read from the environment. `oauth` / `writeOauth` may also arrive as a function (sync or async) or a promise — resolved once when the instance composes. Every failure is a typed error from `src/lib/errors.mjs` — `ConfigError`, `AuthError` (the token exchange), `ApiError`, `PolicyConflictError` (a stale `If-Match`, HTTP 412), `ScopeError`, `LocalError` — with `isTailscaleError(err)` as the type guard. The library never exits the process.
 
 ## The two API paths
 
@@ -50,7 +55,7 @@ Tests run against `src/` through the `lib-tailscale-dev` condition (set it once 
 | `node app.mjs`                                             | `dist/index.mjs` (`ERR_MODULE_NOT_FOUND` if not built) |
 | `NODE_OPTIONS=--conditions=lib-tailscale-dev node app.mjs` | `src/index.mjs`                                        |
 
-`npm test` and `npm run coverage` go through `@cldmv/vitest-runner` (`tests/run-vitest.mjs`); the composed-leaf coverage is measured through the query-stripping provider in `.configs/coverage-provider.mjs`. `npm run build` builds `dist/` one file per module (slothlet scans the `api/` tree at runtime, so the build keeps it), copies `src/index.cjs` verbatim, `npm run test:cjs` composes the built package, and `npm run test:dist` runs the vitest suite against `dist/`. Fixtures under `tests/fixtures/` are hand-written from Tailscale's published documentation, the official Go clients' sources and tailscaled's own sources — each fixture's `_source` field names where its shapes come from; no fixture is captured from a live API or a live tailnet, and every name in them is an example.com / example.ts.net documentation name.
+`npm test` runs the vitest suite through `@cldmv/vitest-runner` (`tests/run-vitest.mjs`) and then `test:cjs` (build + the CJS entry check under `node --test`) and `test:dist` (build + the full suite against `dist/` via `--mode=dist`); `npm run coverage` measures the composed leaves through the query-stripping provider in `.configs/coverage-provider.mjs`. `npm run build` builds `dist/` one file per module (slothlet scans the `api/` tree at runtime, so the build keeps it) and copies `src/index.cjs` verbatim. `scripts/record-fixtures.mjs` is the maintainer-only fixture recorder (npm run record:fixtures) — agents never run it; it reads the documented endpoints with runtime-supplied credentials, scrubs every name, address, key, id and token, writes to the gitignored `tmp/recordings/`, and fails its own self-check if a real value survives. Fixtures under `tests/fixtures/` are hand-written from Tailscale's published documentation, the official Go clients' sources and tailscaled's own sources — each fixture's `_source` field names where its shapes come from; no fixture is captured from a live API or a live tailnet, and every name in them is an example.com / example.ts.net documentation name.
 
 ## License
 
