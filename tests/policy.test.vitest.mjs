@@ -7,7 +7,7 @@
  *	@Email: <Shinrai@users.noreply.github.com>
  *	-----
  *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T04:05:40-08:00 (1795867540)
+ *	@Last modified time: 2026-11-28T15:11:33-08:00 (1795907493)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -83,15 +83,18 @@ describe("policy leaves", () => {
 		await ts.slothlet.shutdown();
 	});
 
-	test("policy.validate answers { valid: true } on a pass and the ACL-test rows on a fail", async () => {
+	test("policy.validate answers { valid: true } on a pass and the ACL-test rows on a fail (M6)", async () => {
 		const fetch = mockFetch();
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
 		const pass = await ts.policy.validate({ acls: [] });
 		expect(pass).toEqual({ valid: true, failures: [] });
 
+		// A failing policy answers 200 with a non-empty body — upstream
+		// PolicyFileResource.Validate (policyfile.go 312–323 at f9e92a86): "If we
+		// got a non-200 OK or a non-empty response body, parse it as an APIError".
 		const failRoutes = [
 			oauthTokenRoute(),
-			{ method: "POST", path: `/api/v2/tailnet/${TAILNET}/acl/validate`, status: 400, body: fixture("rest/policy-validate-fail") }
+			{ method: "POST", path: `/api/v2/tailnet/${TAILNET}/acl/validate`, status: 200, body: fixture("rest/policy-validate-fail") }
 		];
 		const failFetch = createMockFetch(failRoutes);
 		const tsFail = await createTailscale({ fetch: failFetch, tailnet: TAILNET, oauth: READ });
@@ -101,11 +104,42 @@ describe("policy leaves", () => {
 		await tsFail.slothlet.shutdown();
 	});
 
-	test("policy.set / policy.validate validate their input", async () => {
+	test("policy.validate keeps the 4xx branch for an ACL-test error answer", async () => {
+		const failRoutes = [
+			oauthTokenRoute(),
+			{ method: "POST", path: `/api/v2/tailnet/${TAILNET}/acl/validate`, status: 400, body: fixture("rest/policy-validate-fail") }
+		];
+		const failFetch = createMockFetch(failRoutes);
+		const tsFail = await createTailscale({ fetch: failFetch, tailnet: TAILNET, oauth: READ });
+		const fail = await tsFail.policy.validate({ acls: [] });
+		expect(fail).toEqual({ valid: false, failures: [{ user: "tag:gateway", tests: ["100.64.0.3:443"] }] });
+		await tsFail.slothlet.shutdown();
+	});
+
+	test("policy.validate reads a failing policy from a 200 with a non-empty body (M6)", async () => {
+		// Upstream PolicyFileResource.Validate (policyfile.go 312–323): a 200 with
+		// an EMPTY body means pass; a 200 with a non-empty body is parsed as the
+		// ACL-test error — a failure is an answer, not an exception.
+		const failRoutes = [
+			oauthTokenRoute(),
+			{ method: "POST", path: `/api/v2/tailnet/${TAILNET}/acl/validate`, status: 200, body: fixture("rest/policy-validate-fail") }
+		];
+		const failFetch = createMockFetch(failRoutes);
+		const tsFail = await createTailscale({ fetch: failFetch, tailnet: TAILNET, oauth: READ });
+		const fail = await tsFail.policy.validate({ acls: [] });
+		expect(fail).toEqual({ valid: false, failures: [{ user: "tag:gateway", tests: ["100.64.0.3:443"] }] });
+		await tsFail.slothlet.shutdown();
+	});
+
+	test("policy.set / policy.validate validate their input (null included, N3)", async () => {
 		const fetch = mockFetch();
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: WRITE });
 		await expect(ts.policy.set(42)).rejects.toMatchObject({ code: "POLICY_INVALID" });
+		await expect(ts.policy.set(null)).rejects.toMatchObject({ code: "POLICY_INVALID" });
 		await expect(ts.policy.validate(42)).rejects.toMatchObject({ code: "POLICY_INVALID" });
+		await expect(ts.policy.validate(null)).rejects.toMatchObject({ code: "POLICY_INVALID" });
+		// The refused inputs sent nothing — not even a null body.
+		expect(fetch.calls.filter((call) => call.method === "POST" && !call.pathname.endsWith("/oauth/token"))).toHaveLength(0);
 		// A tailnet-scoped call URL is built with the configured tailnet.
 		expect(API_BASE).toBe("https://api.tailscale.com");
 		await ts.slothlet.shutdown();

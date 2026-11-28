@@ -1,5 +1,10 @@
 {
-	"_source": "Tailscale API POST /api/v2/tailnet/{tailnet}/acl/validate failure answer — the ACL-test error body { message, data: [{ user, tests }] } per the official Go client (tailscale/tailscale-client-go-v2 policyfile.go Validate: 200 + empty body when the tests pass; a failing test is an error body) and tailscale/tailscale client/tailscale/acl.go's ACLTestError with ACLTestFailureSummary { user, tests } at commits f9e92a86 / d486755f. Actors are example.com names.",
+	"_source": "Tailscale API POST /api/v2/tailnet/{tailnet}/acl/validate failure answer — the ACL-test error body { message, data: [{ user, tests }] }. Upstream PolicyFileResource.Validate (tailscale/tailscale-client-go-v2 policyfile.go lines 312-323 at f9e92a86): 'The API returns a 200 OK with an empty response body if the tests passed ... If we got a non-200 OK or a non-empty response body, parse it as an APIError' — a failing policy answers 200 with this body, not a 4xx. Actors are example.com names.",
 	"message": "policy tests failed",
-	"data": [{ "user": "tag:gateway", "tests": ["100.64.0.3:443"] }]
+	"data": [
+		{
+			"user": "tag:gateway",
+			"tests": ["100.64.0.3:443"]
+		}
+	]
 }
