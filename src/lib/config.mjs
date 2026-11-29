@@ -20,12 +20,13 @@ import { ConfigError } from "./errors.mjs";
  *
  * The credential rule (binding): the secrets — both OAuth clients' id and
  * secret, and the token cache the exchange keeps — live in transport closures
- * the factory builds (`lib/auth-client.mjs`), registered in the module-private
+ * the factory builds (`lib/auth-client.mjs`), bound in the module-private
  * per-instance registry (`lib/registry.mjs`, reached through the package
- * `#registry` subpath) under slothlet's runtime `instanceID`. The context
- * carries only non-secret config — never a transport, never a key, never a
- * closure over a credential (the r2 review's MA-1): `context.get()` hands
- * back plain data, and nothing reachable from the api is callable with auth.
+ * `#registry` subpath) under the per-instance context handle the factory
+ * places at `context.tailscale.handle`. The context carries only non-secret
+ * config plus that handle — never a transport, never a closure over a
+ * credential (the r2 review's MA-1): `context.get()` hands back plain data,
+ * and nothing reachable from the api is callable with auth.
  * Nothing is read from the environment; nothing is persisted.
  *
  * Config keys:
@@ -37,9 +38,13 @@ import { ConfigError } from "./errors.mjs";
  *                sockets itself.
  *   apiBase    — optional API base (default "https://api.tailscale.com").
  *                `https:` always; `http:` only for a loopback host (127.0.0.1,
- *                ::1, localhost); no userinfo; no other scheme — anything else
- *                (javascript:, ftp:, a plain-http remote host) is refused with
- *                CONFIG_API_BASE_INVALID (the r3 review's S-A).
+ *                ::1, localhost); no userinfo; no search or hash — a bare `?`
+ *                or `#` included (the r4 review's S-2: they sent the
+ *                Basic-auth exchange to `POST /`); no other scheme — anything
+ *                else (javascript:, ftp:, a plain-http remote host) is refused
+ *                with CONFIG_API_BASE_INVALID (the r3 review's S-A). The
+ *                stored base is the trimmed origin plus the pathname, with no
+ *                trailing slash.
  *   oauth      — the primary client: { clientId, clientSecret, scopes?, tags? }.
  *   writeOauth — optional separate write client, same shape. When present,
  *                write leaves use it and read leaves keep using `oauth`
@@ -88,22 +93,30 @@ function validateClient(client, label) {
 }
 
 /**
- * Validates the API base (the r3 review's S-A): `https:` always; `http:` only
- * for a loopback host (127.0.0.1, ::1, localhost — a plain-http base on any
- * other host would carry the bearer token in cleartext); userinfo refused
- * (the OAuth client's id and secret belong to the exchange's Basic header,
- * never a URL); any other scheme — `javascript:`, `ftp:`, ... — refused.
+ * Validates and normalizes the API base (the r3 review's S-A, the r4 review's
+ * S-2): `https:` always; `http:` only for a loopback host (127.0.0.1, ::1,
+ * localhost — a plain-http base on any other host would carry the bearer
+ * token in cleartext); userinfo refused (the OAuth client's id and secret
+ * belong to the exchange's Basic header, never a URL); a search or hash
+ * refused — including a bare `?` or `#`, which a URL parser normalizes away
+ * but which sent the Basic-auth exchange to `POST /`; any other scheme —
+ * `javascript:`, `ftp:`, ... — refused. The stored base is the trimmed
+ * origin plus the pathname, with no trailing slash, so a configured
+ * `"  https://host//  "` (which used to validate and then send to URLs that
+ * never resolved) and a trailing slash never reach a request.
  * @param {string|undefined|null} apiBase
+ * @returns {string|null} the normalized apiBase, or null when not given
  * @throws {ConfigError} CONFIG_API_BASE_INVALID on an unusable apiBase
  */
-function validateApiBase(apiBase) {
-	if (apiBase === undefined || apiBase === null) return;
+export function resolveApiBase(apiBase) {
+	if (apiBase === undefined || apiBase === null) return null;
 	if (typeof apiBase !== "string" || apiBase.trim() === "") {
 		throw new ConfigError("CONFIG_API_BASE_INVALID", "apiBase must be a non-empty URL string when given");
 	}
+	const raw = apiBase.trim();
 	let url;
 	try {
-		url = new URL(apiBase);
+		url = new URL(raw);
 	} catch {
 		throw new ConfigError("CONFIG_API_BASE_INVALID", `apiBase must be an absolute URL, got ${JSON.stringify(apiBase)}`);
 	}
@@ -113,13 +126,20 @@ function validateApiBase(apiBase) {
 			"apiBase must not carry userinfo — the OAuth client's id and secret belong to the token exchange, never a URL"
 		);
 	}
+	// The raw-string check is the load-bearing one: a bare `?` or `#` parses
+	// to an empty search/hash, but the configured base must not carry either
+	// in any form.
+	if (/[?#]/.test(raw) || url.search !== "" || url.hash !== "") {
+		throw new ConfigError("CONFIG_API_BASE_INVALID", "apiBase must not carry a search or hash — it is the API's origin and path only");
+	}
 	const loopback = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
-	if (url.protocol === "https:") return;
-	if (url.protocol === "http:" && loopback.has(url.hostname)) return;
-	throw new ConfigError(
-		"CONFIG_API_BASE_INVALID",
-		`apiBase must be https: (or http: on a loopback host for local development), got ${JSON.stringify(apiBase)}`
-	);
+	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback.has(url.hostname))) {
+		throw new ConfigError(
+			"CONFIG_API_BASE_INVALID",
+			`apiBase must be https: (or http: on a loopback host for local development), got ${JSON.stringify(apiBase)}`
+		);
+	}
+	return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
 }
 
 /**
@@ -135,7 +155,7 @@ export function validateConfig(config) {
 	if (config.tailnet !== undefined && config.tailnet !== null && (typeof config.tailnet !== "string" || config.tailnet.trim() === "")) {
 		throw new ConfigError("CONFIG_TAILNET_INVALID", "tailnet must be a non-empty string (the documented '-' shorthand is the default)");
 	}
-	validateApiBase(config.apiBase);
+	resolveApiBase(config.apiBase);
 	validateClient(config.oauth, "oauth");
 	validateClient(config.writeOauth, "writeOauth");
 
@@ -173,7 +193,7 @@ export function buildContextSettings(config) {
 			: null;
 	return {
 		tailnet: typeof config.tailnet === "string" && config.tailnet.trim() !== "" ? config.tailnet.trim() : DEFAULT_TAILNET,
-		apiBase: typeof config.apiBase === "string" && config.apiBase.trim() !== "" ? config.apiBase.replace(/\/+$/, "") : DEFAULT_API_BASE,
+		apiBase: resolveApiBase(config.apiBase) ?? DEFAULT_API_BASE,
 		timeoutMs: Number.isFinite(config.timeoutMs) && config.timeoutMs > 0 ? config.timeoutMs : 30000,
 		userAgent: typeof config.userAgent === "string" && config.userAgent !== "" ? config.userAgent : "@cldmv/lib-tailscale",
 		clients: { read: describe(config.oauth), write: describe(config.writeOauth) },
