@@ -249,6 +249,15 @@ describe("REAL — slothlet 3.22.1 as installed", () => {
 		// pinning and the lifecycle/token plumbing are being reworked there
 		// (slothlet#1080) — re-run this test against the new store before
 		// trusting the collection behaviour on 4.0.
+		//
+		// Retention note (the r5 review): each compose→shutdown cycle keeps
+		// about 1 MB of memory — every instance imports its files under its own
+		// cache-busted URL and Node never unloads an ES module, so those module
+		// records stay resident (slothlet-confirmed, expected on 3.22.1 and
+		// next; slothlet#1080 is where it is being documented). What this test
+		// pins is narrower: the registry entry and the context handle themselves
+		// are collected. The library does not build around the per-instance
+		// module cost.
 		const gc = globalThis.gc;
 		expect(gc, "the vitest workers run with --expose-gc").toBeTypeOf("function");
 		let ts = await createTailscale({ fetch: mockFetch([oauthTokenRoute()]), tailnet: TAILNET, oauth: READ });
@@ -396,6 +405,186 @@ describe("r5 — the token-gated lifecycle is closed over the credentials", () =
 			calls.slice(inFlightAt),
 			`no credentialed call after the shutdown: ${JSON.stringify(calls.slice(inFlightAt).map((call) => `${call.method} ${call.pathname}`))}`
 		).toHaveLength(0);
+	});
+
+	test("IF2 — the write client's exchange is in flight when the shutdown lands: no bearer call goes out", async () => {
+		// keys.create resolves to the writeOauth client (only it declares
+		// auth_keys), so the one exchange this test gates is the write client's —
+		// the read exchange analogue above does not cover it. The exchange-await
+		// checks inside tokenFor (auth-client.mjs :489 after the fetch, :499
+		// before the cache refill) are defence in depth with no effect on what
+		// goes on the wire — the wire is kept clean by the closed check after
+		// the token await (:702) and the send's own check before every fetch
+		// including the retry (:687); :702 is the check that carries the load
+		// (the r5 review's S-2: this shape had no red test at 8bcf826).
+		const calls = [];
+		let releaseExchange = null;
+		const gate = new Promise((resolve) => (releaseExchange = resolve));
+		const fetch = async (url, init = {}) => {
+			const parsed = new URL(String(url));
+			calls.push({ url: parsed.toString(), pathname: parsed.pathname, method: init.method ?? "GET", headers: init.headers ?? {} });
+			if (parsed.pathname === "/api/v2/oauth/token") {
+				await gate;
+				return new Response(
+					JSON.stringify({ access_token: "tskey-01-DOC0123456789abcdefghijklmnopqrstuvwxyz", token_type: "Bearer", expires_in: 3600 }),
+					{ status: 200 }
+				);
+			}
+			return new Response(JSON.stringify({}), { status: 200 });
+		};
+		fetch.calls = calls;
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ, writeOauth: WRITE });
+		const entry = transportsFor(await handleOf(ts));
+		expect(entry, "the entry is bound while the instance is live").not.toBe(null);
+		const pending = entry.call("keys.create", { body: { capabilities: [] } });
+		pending.catch(() => {}); // observed — the awaited rejection below reports it
+		// Wait until the write client's Basic-auth exchange is on the wire.
+		await waitFor(() => calls.some((call) => call.pathname === "/api/v2/oauth/token"));
+		const inFlightAt = calls.length;
+		await ts.slothlet.shutdown();
+		// Release the held exchange: its answer comes back after the shutdown.
+		releaseExchange();
+		let refusal = null;
+		try {
+			await pending;
+		} catch (error) {
+			refusal = error?.code ?? null;
+		}
+		expect(refusal, "the write client's in-flight exchange refuses its call").toBe("TRANSPORT_UNAVAILABLE");
+		expect(
+			calls.slice(inFlightAt).filter(credentialed),
+			`no credentialed call after the shutdown: ${JSON.stringify(calls.slice(inFlightAt).map((call) => `${call.method} ${call.pathname}`))}`
+		).toHaveLength(0);
+	});
+
+	test("IF3 — the shutdown lands while the token response is being parsed: the token is refused, nothing is sent", async () => {
+		// The exchange fetch has already answered when the shutdown lands — the
+		// body delivery is held, so the shutdown lands inside the
+		// `response.json()` await, after the :489 check has passed. The parse's
+		// own guard (:499, the cache writer) refuses before the token is stored.
+		// Like :489, :499 has no effect on what goes on the wire — the closed
+		// check after the token await (:702) is what keeps the wire clean (the
+		// r5 review's S-2); this test pins the refusal and the empty wire both.
+		const calls = [];
+		let bodyStarted = false;
+		let releaseBody = null;
+		const gate = new Promise((resolve) => (releaseBody = resolve));
+		const encoder = new TextEncoder();
+		const tokenJson = JSON.stringify({
+			access_token: "tskey-01-DOC0123456789abcdefghijklmnopqrstuvwxyz",
+			token_type: "Bearer",
+			expires_in: 3600
+		});
+		const fetch = async (url, init = {}) => {
+			const parsed = new URL(String(url));
+			calls.push({ url: parsed.toString(), pathname: parsed.pathname, method: init.method ?? "GET", headers: init.headers ?? {} });
+			if (parsed.pathname === "/api/v2/oauth/token") {
+				const body = new ReadableStream({
+					pull(controller) {
+						// response.json() is pulling — the parse await is where the
+						// shutdown must land. Hold the body until released.
+						bodyStarted = true;
+						return gate.then(() => {
+							controller.enqueue(encoder.encode(tokenJson));
+							controller.close();
+						});
+					}
+				});
+				return new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+			}
+			return new Response(JSON.stringify({ nameservers: ["192.0.2.53", "198.51.100.53"] }), { status: 200 });
+		};
+		fetch.calls = calls;
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		const entry = transportsFor(await handleOf(ts));
+		expect(entry, "the entry is bound while the instance is live").not.toBe(null);
+		const pending = entry.call("dns.nameservers.get", {});
+		pending.catch(() => {}); // observed — the awaited rejection below reports it
+		// Wait until the parse is reading the gated body — past :489.
+		await waitFor(() => bodyStarted);
+		const inFlightAt = calls.length;
+		await ts.slothlet.shutdown();
+		// Release the held body: the parse completes after the shutdown.
+		releaseBody();
+		let refusal = null;
+		try {
+			await pending;
+		} catch (error) {
+			refusal = error?.code ?? null;
+		}
+		expect(refusal, "the parsed token is refused — the call rejects, nothing is stored or sent").toBe("TRANSPORT_UNAVAILABLE");
+		expect(
+			calls.slice(inFlightAt).filter(credentialed),
+			`no credentialed call after the shutdown: ${JSON.stringify(calls.slice(inFlightAt).map((call) => `${call.method} ${call.pathname}`))}`
+		).toHaveLength(0);
+	});
+
+	test("IF7 — a LocalAPI call in flight when the shutdown lands answers, and nothing further is sent", async () => {
+		// The request was already on the wire when the shutdown landed, and the
+		// LocalAPI carries no credential — its answer resolves (the r5 review's
+		// IF7 row). What is pinned: no further LocalAPI call follows, and a
+		// dispatch that starts after the shutdown refuses.
+		const lcalls = [];
+		let releaseLocal = null;
+		const localGate = new Promise((resolve) => (releaseLocal = resolve));
+		const lf = async (url, init = {}) => {
+			lcalls.push({ url: String(url), method: init?.method ?? "GET" });
+			await localGate;
+			return new Response(JSON.stringify({ BackendState: "Running" }), { status: 200 });
+		};
+		lf.calls = lcalls;
+		const ts = await createTailscale({
+			fetch: mockFetch([oauthTokenRoute()]),
+			tailnet: TAILNET,
+			oauth: READ,
+			localApi: { fetch: lf, socket: "/var/run/tailscale/tailscaled.socket" }
+		});
+		const entry = transportsFor(await handleOf(ts));
+		expect(entry, "the entry is bound while the instance is live").not.toBe(null);
+		const pending = entry.page("local.status", {});
+		// Wait until the LocalAPI GET is on the wire.
+		await waitFor(() => lcalls.length > 0);
+		const lfrom = lcalls.length;
+		await ts.slothlet.shutdown();
+		// Release the held call: its answer comes back after the shutdown.
+		releaseLocal();
+		const response = await pending;
+		expect(response.status, "the in-flight LocalAPI answer resolves — it was sent before the shutdown").toBe(200);
+		expect(lcalls.slice(lfrom), "no LocalAPI call after the shutdown").toHaveLength(0);
+		await expect(entry.page("local.status", {})).rejects.toMatchObject({ code: "TRANSPORT_UNAVAILABLE" });
+		expect(lcalls.slice(lfrom), "the refused dispatch sent nothing").toHaveLength(0);
+	});
+
+	test("IF8 — a shutdown landing mid-dispatch on a LocalAPI call refuses with the typed error, not a raw TypeError", async () => {
+		// The review's IF8b: the hostile addr's toString drives the shutdown
+		// between page's entry check and the send — by the time the dispatch
+		// reaches the send, the injected fetch is already null, and the call
+		// must refuse with the typed TRANSPORT_UNAVAILABLE instead of dying on
+		// the null fetch (review N-1: at 8bcf826 this was a raw TypeError).
+		// Nothing rides the local wire either way.
+		const lcalls = [];
+		const lf = async (url, init = {}) => {
+			lcalls.push({ url: String(url), method: init?.method ?? "GET" });
+			return new Response(JSON.stringify({ BackendState: "Running" }), { status: 200 });
+		};
+		lf.calls = lcalls;
+		const ts = await createTailscale({
+			fetch: mockFetch([oauthTokenRoute()]),
+			tailnet: TAILNET,
+			oauth: READ,
+			localApi: { fetch: lf, socket: "/var/run/tailscale/tailscaled.socket" }
+		});
+		const entry = transportsFor(await handleOf(ts));
+		expect(entry, "the entry is bound while the instance is live").not.toBe(null);
+		const lfrom = lcalls.length;
+		const hostile = {
+			toString() {
+				void ts.slothlet.shutdown();
+				return "100.100.100.100";
+			}
+		};
+		await expect(entry.page("local.whois", { addr: hostile })).rejects.toMatchObject({ code: "TRANSPORT_UNAVAILABLE" });
+		expect(lcalls.slice(lfrom), "nothing rode the local wire").toHaveLength(0);
 	});
 
 	test("M-2 — a stranger that drives the lifecycle before the factory's init poisons the compose, which fails closed", async () => {
