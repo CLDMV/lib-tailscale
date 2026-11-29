@@ -88,6 +88,32 @@ const credentialed = (call) => {
 };
 
 /**
+ * The lifecycle token, captured the way the r5 review proved a store-holder
+ * can: from the public `impl:created` / `impl:changed` events a toy `api.add`
+ * emits, which carry the same token the config handlers get.
+ * @param {object} ts the composed instance
+ * @param {string} name the toy api's mount name (unique per call)
+ * @returns {Promise<symbol>} the captured per-instance lifecycle token
+ */
+async function capturedToken(ts, name) {
+	const toy = await mkdtemp(join(tmpdir(), `${name}-toy-`));
+	try {
+		await writeFile(join(toy, "ping.mjs"), "export function ping() { return 'pong'; }\n");
+		let tok = null;
+		for (const event of ["impl:created", "impl:changed"]) {
+			ts.slothlet.lifecycle.on(event, (data, token) => {
+				if (typeof token === "symbol") tok = token;
+			});
+		}
+		await ts.slothlet.api.add([name], toy);
+		expect(typeof tok, "the lifecycle token is reachable from a public subscriber").toBe("symbol");
+		return tok;
+	} finally {
+		await rm(toy, { recursive: true, force: true });
+	}
+}
+
+/**
  * The slothlet context-async module — the context store the factory config is
  * copied into (the outside consumer's route; the npm package ships dist/, a
  * checkout src/ — try both).
@@ -606,6 +632,78 @@ describe("r5 — the token-gated lifecycle is closed over the credentials", () =
 		} finally {
 			await rm(toy, { recursive: true, force: true });
 		}
+	});
+
+	test("H-call — a hostile body toJSON that runs the terminal shutdown cannot send after it (the unifi r7 H-class invariant)", async () => {
+		// unifi r7's H1/H3: the caller's toJSON ran AFTER the credentials were
+		// read and BEFORE fetch, with no re-check in between, so one credentialed
+		// request went out after the shutdown. Here the body stringify runs
+		// BEFORE the token await, and between the token read and the fetch only
+		// the closed checks run (auth-client.mjs :702 after the token await, the
+		// send's own :687 before every fetch including the retry) — no caller
+		// code. Confirmation, not red-first: the stringify-time shutdown lands
+		// before tokenFor, whose entry check (:440) refuses the closed dispatch.
+		const calls = [];
+		const fetch = async (url, init = {}) => {
+			const parsed = new URL(String(url));
+			calls.push({ url: parsed.toString(), pathname: parsed.pathname, method: init.method ?? "GET", headers: init.headers ?? {} });
+			if (parsed.pathname === "/api/v2/oauth/token") {
+				return new Response(
+					JSON.stringify({ access_token: "tskey-01-DOC0123456789abcdefghijklmnopqrstuvwxyz", token_type: "Bearer", expires_in: 3600 }),
+					{ status: 200 }
+				);
+			}
+			return new Response(JSON.stringify({}), { status: 200 });
+		};
+		fetch.calls = calls;
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ, writeOauth: WRITE });
+		const entry = transportsFor(await handleOf(ts));
+		expect(entry, "the entry is bound while the instance is live").not.toBe(null);
+		const lc = storeOf(ts.slothlet.instanceID).config.lifecycle;
+		const tok = await capturedToken(ts, "lt6hcall");
+		const from = calls.length;
+		const hostile = {
+			toJSON: () => (lc.shutdown({ instanceID: ts.slothlet.instanceID }, tok), { capabilities: [] })
+		};
+		await expect(entry.call("keys.create", { body: hostile })).rejects.toMatchObject({ code: "TRANSPORT_UNAVAILABLE" });
+		// Nothing at all rode the wire after the hostile code ran — no exchange,
+		// no bearer call (the shutdown preceded the token read entirely).
+		expect(
+			calls.slice(from),
+			`wire calls after the hostile toJSON: ${JSON.stringify(calls.slice(from).map((call) => `${call.method} ${call.pathname}`))}`
+		).toHaveLength(0);
+		expect(transportsFor(await handleOf(ts)), "the hostile shutdown is terminal — the binding is gone").toBe(null);
+	});
+
+	test("H-page — a hostile body toJSON on a LocalAPI call refuses with the typed error (the unifi r7 H-class invariant)", async () => {
+		// The same class on the LocalAPI side: the body stringify ran as a fetch
+		// argument — after the closed checks — so a toJSON driving the terminal
+		// shutdown landed between the last check and the send, and the dispatch
+		// died on the now-null injected fetch instead of refusing. The stringify
+		// now runs BEFORE the final closed check, so no caller code runs between
+		// it and the send (red-first: this was a raw TypeError before the fix).
+		const lcalls = [];
+		const lf = async (url, init = {}) => {
+			lcalls.push({ url: String(url), method: init?.method ?? "GET" });
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		};
+		lf.calls = lcalls;
+		const ts = await createTailscale({
+			fetch: mockFetch([oauthTokenRoute()]),
+			tailnet: TAILNET,
+			oauth: READ,
+			localApi: { fetch: lf, socket: "/var/run/tailscale/tailscaled.socket" }
+		});
+		const entry = transportsFor(await handleOf(ts));
+		expect(entry, "the entry is bound while the instance is live").not.toBe(null);
+		const lc = storeOf(ts.slothlet.instanceID).config.lifecycle;
+		const tok = await capturedToken(ts, "lt6hpage");
+		const hostile = {
+			toJSON: () => (lc.shutdown({ instanceID: ts.slothlet.instanceID }, tok), { MaskedPrefs: {} })
+		};
+		await expect(entry.page("local.prefs.patch", { body: hostile })).rejects.toMatchObject({ code: "TRANSPORT_UNAVAILABLE" });
+		expect(lcalls, "nothing rode the local wire").toHaveLength(0);
+		expect(transportsFor(await handleOf(ts)), "the hostile shutdown is terminal — the binding is gone").toBe(null);
 	});
 
 	test("M-2 — a stranger that drives the lifecycle before the factory's init poisons the compose, which fails closed", async () => {
