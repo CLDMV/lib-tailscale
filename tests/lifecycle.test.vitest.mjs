@@ -459,15 +459,9 @@ describe("r5 — the token-gated lifecycle is closed over the credentials", () =
 		expect(transportsFor(handle)).toBe(null);
 		// The revive with the captured token is refused — the non-restart
 		// shutdown was TERMINAL inside the closure (ruling (a)); a fresh compose
-		// is the only revival.
-		let revived = false;
-		try {
-			lc.init({ instanceID: ts.slothlet.instanceID }, tok);
-			revived = true;
-		} catch {
-			/* the expected refusal */
-		}
-		expect(revived, "no init, with any token, revives a terminally shut-down instance").toBe(false);
+		// is the only revival. The refusal is matched by its reason, not by
+		// "any throw" (r5 follow-up S-1).
+		expect(() => lc.init({ instanceID: ts.slothlet.instanceID }, tok)).toThrow(/terminally shut down/);
 		expect(transportsFor(handle)).toBe(null);
 		// And no credentialed call rode the wire after the shutdown.
 		expect(fetch.calls.slice(from)).toHaveLength(0);
@@ -543,12 +537,14 @@ describe("SIMULATED — a slothlet that re-inits a shut-down instance (the 4.0 s
 		expect(transportsFor(key)).toBe(null);
 		// A stranger's init (no token, or any token but the pinned one) is
 		// refused all the same — no second key, no revive, no interference.
-		expect(() => lifecycle.init({ instanceID: "evil-1" })).toThrow(/token/);
+		// Each refusal is matched by its reason (r5 follow-up S-1): the pinned
+		// token here means a tokenless call hits the does-not-match branch.
+		expect(() => lifecycle.init({ instanceID: "evil-1" })).toThrow(/does not match/);
 		expect(transportsFor(key)).toBe(null);
-		expect(() => lifecycle.init({ instanceID: "evil-1" }, Symbol("wrong"))).toThrow(/token/);
+		expect(() => lifecycle.init({ instanceID: "evil-1" }, Symbol("wrong"))).toThrow(/does not match/);
 		expect(transportsFor(key)).toBe(null);
-		// A stranger's shutdown is refused too.
-		expect(() => lifecycle.shutdown({ instanceID: "slothlet_cold" })).toThrow(/token/);
+		// A stranger's shutdown is refused too — same does-not-match branch.
+		expect(() => lifecycle.shutdown({ instanceID: "slothlet_cold" })).toThrow(/does not match/);
 		expect(transportsFor(key)).toBe(null);
 	});
 
@@ -573,14 +569,16 @@ describe("SIMULATED — a slothlet that re-inits a shut-down instance (the 4.0 s
 
 	test("a first init without any token cannot pin one — the instance is never bound", () => {
 		const { key, lifecycle } = bindInstance(standIn);
-		expect(() => lifecycle.init({ instanceID: "slothlet_no_token" })).toThrow(/token/);
+		// Matched by its reason (r5 follow-up S-1): the first init carries no
+		// token at all, so the no-lifecycle-token branch is the one that fires.
+		expect(() => lifecycle.init({ instanceID: "slothlet_no_token" })).toThrow(/no lifecycle token/);
 		expect(transportsFor(key)).toBe(null);
 		// And once the genuine init pins the real token, a tokenless stranger
 		// still cannot bind or release.
 		const token = Symbol("slothlet-lifecycle-token");
 		lifecycle.init({ instanceID: "slothlet_real" }, token);
 		expect(transportsFor(key)).toBe(standIn);
-		expect(() => lifecycle.shutdown({ instanceID: "slothlet_real" })).toThrow(/token/);
+		expect(() => lifecycle.shutdown({ instanceID: "slothlet_real" })).toThrow(/does not match/);
 		expect(transportsFor(key)).toBe(standIn);
 		lifecycle.shutdown({ instanceID: "slothlet_real" }, token);
 		expect(transportsFor(key)).toBe(null);
