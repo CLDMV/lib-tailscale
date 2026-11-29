@@ -16,11 +16,13 @@
 import { describe, expect, test } from "vitest";
 import { createTailscale } from "@cldmv/lib-tailscale";
 import { createRestTransport, createLocalTransport } from "../src/lib/auth-client.mjs";
+import { resolveApiBase } from "../src/lib/config.mjs";
 import { transportsFor } from "#registry";
 import {
 	mockFetch,
 	createMockFetch,
 	oauthTokenRoute,
+	fixture,
 	API_BASE,
 	TAILNET,
 	DEVICE_ID,
@@ -363,6 +365,28 @@ describe("S-A: the apiBase is validated at the factory", () => {
 			expect(new URL(call.url).pathname).toBe(`/api/v2/tailnet/${TAILNET}/dns/nameservers`);
 			await ts.slothlet.shutdown();
 		}
+	});
+
+	test("an apiBase with an interior empty path segment is normalised onto its single-segment form (r5 nit)", async () => {
+		// "https://api.example.com//base" used to be stored unchanged —
+		// same-origin, so harmless, but the stored base now collapses the
+		// doubled slashes so a configured "//base" never reaches a request URL
+		// verbatim.
+		expect(resolveApiBase("https://api.example.com//base")).toBe("https://api.example.com/base");
+		expect(resolveApiBase("https://api.example.com/base//")).toBe("https://api.example.com/base");
+		expect(resolveApiBase("https://api.example.com///base")).toBe("https://api.example.com/base");
+		// End to end: the request resolves under the collapsed path. The mock's
+		// routes ride the same /v1-mirror prefix the configured base adds.
+		const tokenRoute = oauthTokenRoute();
+		const fetch = createMockFetch([
+			{ ...tokenRoute, path: /^\/v1-mirror\/api\/v2\/oauth\/token$/ },
+			{ method: "GET", path: /^\/v1-mirror\/api\/v2\//, body: fixture("rest/dns-nameservers") }
+		]);
+		const ts = await createTailscale({ fetch, apiBase: "https://api.tailscale.com//v1-mirror", tailnet: TAILNET, oauth: READ });
+		expect((await ts.dns.get()).nameservers).toHaveLength(2);
+		const call = fetch.calls.find((entry) => entry.pathname.includes("/dns/nameservers"));
+		expect(call.pathname).toBe(`/v1-mirror/api/v2/tailnet/${TAILNET}/dns/nameservers`);
+		await ts.slothlet.shutdown();
 	});
 
 	test("https is accepted, and http is accepted on a loopback host only", async () => {

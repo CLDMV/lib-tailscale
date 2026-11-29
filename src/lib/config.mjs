@@ -43,8 +43,8 @@ import { ConfigError } from "./errors.mjs";
  *                Basic-auth exchange to `POST /`); no other scheme — anything
  *                else (javascript:, ftp:, a plain-http remote host) is refused
  *                with CONFIG_API_BASE_INVALID (the r3 review's S-A). The
- *                stored base is the trimmed origin plus the pathname, with no
- *                trailing slash.
+ *                stored base is the trimmed origin plus the pathname — interior
+ *                empty path segments collapsed — with no trailing slash.
  *   oauth      — the primary client: { clientId, clientSecret, scopes?, tags? }.
  *   writeOauth — optional separate write client, same shape. When present,
  *                write leaves use it and read leaves keep using `oauth`
@@ -101,9 +101,11 @@ function validateClient(client, label) {
  * refused — including a bare `?` or `#`, which a URL parser normalizes away
  * but which sent the Basic-auth exchange to `POST /`; any other scheme —
  * `javascript:`, `ftp:`, ... — refused. The stored base is the trimmed
- * origin plus the pathname, with no trailing slash, so a configured
- * `"  https://host//  "` (which used to validate and then send to URLs that
- * never resolved) and a trailing slash never reach a request.
+ * origin plus the pathname, with interior empty path segments collapsed
+ * ("https://host//base" stores as ".../host/base" — the r5 review's nit) and
+ * no trailing slash, so a configured `"  https://host//  "` (which used to
+ * validate and then send to URLs that never resolved) and a trailing slash
+ * never reach a request.
  * @param {string|undefined|null} apiBase
  * @returns {string|null} the normalized apiBase, or null when not given
  * @throws {ConfigError} CONFIG_API_BASE_INVALID on an unusable apiBase
@@ -139,7 +141,12 @@ export function resolveApiBase(apiBase) {
 			`apiBase must be https: (or http: on a loopback host for local development), got ${JSON.stringify(apiBase)}`
 		);
 	}
-	return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+	// An interior empty path segment ("https://host//base") is collapsed onto
+	// its single-segment form — same-origin either way, but the stored base is
+	// the path as written minus the doubled slashes (the r5 review's nit), so
+	// a configured "//base" never reaches a request URL verbatim.
+	const pathname = url.pathname.replace(/\/{2,}/g, "/");
+	return `${url.origin}${pathname}`.replace(/\/+$/, "");
 }
 
 /**
