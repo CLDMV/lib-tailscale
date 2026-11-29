@@ -13,7 +13,7 @@
  *
  */
 
-import { deviceUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../lib/errors.mjs";
 
 /**
@@ -45,12 +45,9 @@ export default async function rename(deviceId, name, options = {}) {
 		throw new TailscaleError("DEVICE_NAME_INVALID", "devices.rename needs a non-empty device name");
 	}
 	const result = await restRequest({
-		method: "POST",
-		url: deviceUrl(deviceId, "name"),
+		route: "devices.rename",
+		id: deviceId,
 		body: { name: name.trim() },
-		access: "write",
-		scope: "devices:core",
-		leaf: "devices.rename",
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

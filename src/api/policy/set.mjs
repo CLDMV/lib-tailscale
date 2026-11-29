@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../lib/errors.mjs";
 import { validatePolicy } from "../../lib/policy-validate.mjs";
 
@@ -61,26 +61,18 @@ export default async function set(policy, options = {}) {
 		// document without mutating anything.
 		await validatePolicy(policy);
 		return restRequest({
-			method: "POST",
-			url: tailnetUrl("acl"),
+			route: "policy.set",
 			body: policy,
 			contentType: typeof policy === "string" ? "application/hujson" : "application/json",
 			headers: ifMatch ? { "If-Match": JSON.stringify(ifMatch.replace(/^"|"$/g, "")) } : undefined,
-			access: "write",
-			scope: "policy_file",
-			leaf: "policy.set",
 			dryRun: true
 		});
 	}
 	const { json, headers } = await restRequest({
-		method: "POST",
-		url: tailnetUrl("acl"),
+		route: "policy.set",
 		body: policy,
 		contentType: typeof policy === "string" ? "application/hujson" : "application/json",
-		headers: ifMatch ? { "If-Match": JSON.stringify(ifMatch.replace(/^"|"$/g, "")) } : undefined,
-		access: "write",
-		scope: "policy_file",
-		leaf: "policy.set"
+		headers: ifMatch ? { "If-Match": JSON.stringify(ifMatch.replace(/^"|"$/g, "")) } : undefined
 	});
 	const etag = headers?.get?.("etag") ?? null;
 	return { policy: typeof json === "object" && json !== null ? json : null, etag: etag !== "" ? etag : null };

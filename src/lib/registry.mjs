@@ -3,11 +3,11 @@
  *	@Project: @cldmv/lib-tailscale
  *	@Filename: src/lib/registry.mjs
  *	@Date: 2026-11-28T15:01:46-08:00 (1795906906)
- *	@Author: Nate Corcoran <CLDMV>
- *	@Email: <Shinrai@users.noreply.github.com>
+ *	@Author: Shinrai <CLDMV>
+ *	@Email: <git+npm@cldmv.net>
  *	-----
- *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
+ *	@Last modified by: Shinrai <CLDMV> (git+npm@cldmv.net)
+ *	@Last modified time: 2026-11-29T04:55:00-08:00 (1795947300)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -15,73 +15,84 @@
 
 /**
  * @fileoverview The per-instance transport registry — where the credentials
- * live, one step removed from the context.
+ * live, one step removed from the context and unreachable from a caller.
  *
  * The composed context carries NO transport: no function that can send an
- * authenticated request, no closure over the OAuth clients, no setter that can
- * reach the token cache (the r2 review's M1 — `context.get()` used to hand
- * back `rest` and `localFetch`, which could send the write token to any host
- * and skip the scope table). Instead the factory registers the transport
- * closures here, under an unforgeable per-instance key, and the context
- * carries that key. The lib transports look the closures up by the key at call
- * time; everything else — an api holder poking at the composed context — finds
- * only a symbol it can do nothing with.
+ * authenticated request, no closure over the OAuth clients, no key of any
+ * kind (the r2 review's MA-1 — the context used to carry a per-instance
+ * `Symbol` key and the registry used to hang off
+ * `globalThis[Symbol.for("@cldmv/lib-tailscale.transportRegistry")]`; the
+ * reviewer's probe read the key from `context.get()` and walked the registry
+ * straight to a credentialed `rest(url, init, "write", scope)`, sending
+ * `DELETE /api/v2/device/<id>` with the bearer token and bypassing scope,
+ * dry-run and the route rules). Instead the factory registers the transport
+ * closures here, and the lib transports look them up at call time.
  *
- * The key is a fresh `Symbol()` per instance: it cannot be guessed, minted
- * from a string, or carried across instances, so a caller holding one
- * instance's api cannot reach another instance's transport. The map itself is
- * a WeakMap (keyed by the symbol, which the context holds) so a composed
- * instance is collectable like any other object.
+ * Three properties make the map private, per the r3 design ruling (the
+ * landed reference is lib-unifi r4):
  *
- * Why the registry hangs off a `Symbol.for` registry symbol on `globalThis`:
- * slothlet loads a composed instance's `lib/` modules per instance (the
- * instance-imports hooks mark them), while the entry module the factory runs
- * in is loaded once. A plain module-level Map would therefore be a different
- * object on the factory side and on the leaf side. Slothlet solves the same
- * problem for its own cross-copy state with a `Symbol.for` key on `globalThis`
- * (see `@cldmv/slothlet` instance-imports) — this registry does the same, and
- * the WeakMap inside it keeps the per-instance isolation.
+ * 1. **Module-scoped, never globalThis.** The map is a `const` inside this
+ *    module. `Symbol.for` is the process-wide symbol registry, so any code
+ *    that guesses the name gets the map — that is the same exfil class this
+ *    design exists to close. Nothing here touches globalThis (asserted by
+ *    tests/exfil.test.vitest.mjs).
+ * 2. **One shared copy, loaded through `#registry`.** Slothlet loads the
+ *    modules a leaf imports relatively PER INSTANCE (their resolved URLs carry
+ *    the instance cache-bust query), while the factory entry's imports load
+ *    once — a plain relative import of this module would give the entry and
+ *    the leaves two different maps. A `#`-prefixed subpath resolves through
+ *    the package `imports` map query-free, so the entry and every leaf get
+ *    ONE copy of this module — the same mechanism `@cldmv/slothlet/runtime`
+ *    uses. A `#` specifier is also unresolvable from outside the package: no
+ *    caller can import this module at all.
+ * 3. **No key in the context.** The map is keyed by slothlet's runtime
+ *    `instanceID` (the leaves read it from `@cldmv/slothlet/runtime`, the
+ *    factory from the composed api's `slothlet.instanceID`). Nothing on the
+ *    context identifies the transport — no own property, no symbol property,
+ *    nothing JSON or inspect renders.
+ *
+ * The store is a `Map` (the key is the instanceID STRING — a WeakMap cannot
+ * key primitives) and every entry is removed when its instance shuts down
+ * (`releaseTransports`, wired to the composed api's `shutdown` lifecycle
+ * event), so the credentials never outlive the instance they serve.
+ *
+ * Even a leaked transport can do nothing a leaf cannot: the closures answer
+ * route-table leaf names only and refuse everything else (the route table
+ * lives in the closures, src/lib/auth-client.mjs).
  */
 
-/** The cross-copy registry symbol — the same pattern slothlet itself uses. */
-const REGISTRY_STATE = Symbol.for("@cldmv/lib-tailscale.transportRegistry");
+/** The one store every module copy shares — keyed by runtime instanceID. */
+const transports = new Map();
 
 /**
- * The one WeakMap every module copy shares.
- * @returns {WeakMap<symbol, { rest: Function, localFetch: Function|null }>}
+ * Registers an instance's transport closures under its runtime instanceID.
+ * @param {string} instanceID the composed instance's slothlet instanceID
+ * @param {{ rest: object, local: object|null }} registered the per-instance
+ *   transport closures ({ rest: { call } } and { localCall } | null)
  */
-function registry() {
-	let map = globalThis[REGISTRY_STATE];
-	if (!map) {
-		map = new WeakMap();
-		Object.defineProperty(globalThis, REGISTRY_STATE, { value: map, enumerable: false, configurable: true });
+export function registerTransports(instanceID, registered) {
+	if (typeof instanceID !== "string" || instanceID === "") {
+		throw new TypeError("registerTransports needs the composed instance's slothlet instanceID");
 	}
-	return map;
+	transports.set(instanceID, registered);
 }
 
 /**
- * Registers an instance's transport closures under its unforgeable key.
- * @param {symbol} key the per-instance key (a fresh Symbol, held by the context)
- * @param {{ rest: Function, localFetch: Function|null }} transports
+ * The transports registered for an instance, or null when none are.
+ * @param {string} instanceID
+ * @returns {{ rest: object, local: object|null }|null}
  */
-export function registerTransports(key, transports) {
-	registry().set(key, transports);
+export function transportsFor(instanceID) {
+	if (typeof instanceID !== "string" || instanceID === "") return null;
+	return transports.get(instanceID) ?? null;
 }
 
 /**
- * The transports registered for an instance, or null when the key is unknown.
- * @param {symbol} key
- * @returns {{ rest: Function, localFetch: Function|null }|null}
+ * Drops an instance's registered transports (the composed api's shutdown).
+ * After this the credentials are unreachable from anywhere in the process.
+ * @param {string} instanceID
  */
-export function transportsFor(key) {
-	if (key === null || key === undefined) return null;
-	return registry().get(key) ?? null;
-}
-
-/**
- * Builds a fresh unforgeable per-instance key.
- * @returns {symbol}
- */
-export function newInstanceKey() {
-	return Symbol("lib-tailscale instance");
+export function releaseTransports(instanceID) {
+	if (typeof instanceID !== "string" || instanceID === "") return;
+	transports.delete(instanceID);
 }

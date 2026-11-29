@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../lib/errors.mjs";
 
 /**
@@ -69,12 +69,8 @@ export default async function create(key = {}, options = {}) {
 		description: typeof key.description === "string" ? key.description : undefined
 	};
 	const result = await restRequest({
-		method: "POST",
-		url: tailnetUrl("keys"),
+		route: "keys.create",
 		body,
-		access: "write",
-		scope: "auth_keys",
-		leaf: "keys.create",
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

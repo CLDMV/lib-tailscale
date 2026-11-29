@@ -48,12 +48,7 @@ export default async function check(patch) {
 	for (const field of Object.keys(maskedPrefs)) {
 		if (!field.endsWith("Set")) prefs[field] = maskedPrefs[field];
 	}
-	const { json } = await localRequest({
-		method: "POST",
-		segments: ["check-prefs"],
-		body: prefs,
-		leaf: "local.prefs.check"
-	});
+	const { json } = await localRequest({ route: "local.prefs.check", body: prefs });
 	const error = json && typeof json.error === "string" && json.error !== "" ? json.error : null;
 	return { valid: error === null, error };
 }

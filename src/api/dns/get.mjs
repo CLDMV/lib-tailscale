@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 
 /**
  * @fileoverview `dns.get()` — the tailnet's DNS configuration, composed from
@@ -52,12 +52,12 @@ import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
  */
 export default async function get() {
 	const [nameservers, searchpaths, preferences, splitDns, configuration] = await Promise.all([
-		restRequest({ url: tailnetUrl("dns", "nameservers"), access: "read", scope: "dns:read", leaf: "dns.get" }),
-		restRequest({ url: tailnetUrl("dns", "searchpaths"), access: "read", scope: "dns:read", leaf: "dns.get" }),
-		restRequest({ url: tailnetUrl("dns", "preferences"), access: "read", scope: "dns:read", leaf: "dns.get" }),
-		restRequest({ url: tailnetUrl("dns", "split-dns"), access: "read", scope: "dns:read", leaf: "dns.get" }),
+		restRequest({ route: "dns.nameservers.get" }),
+		restRequest({ route: "dns.searchpaths.get" }),
+		restRequest({ route: "dns.preferences.get" }),
+		restRequest({ route: "dns.splitdns.get" }),
 		// The alpha endpoint is read tolerantly: a refusal answers null override.
-		restRequest({ url: tailnetUrl("dns", "configuration"), access: "read", scope: "dns:read", leaf: "dns.get" }).catch(() => null)
+		restRequest({ route: "dns.configuration.get" }).catch(() => null)
 	]);
 	const overrideLocalDns = configuration?.json?.preferences?.overrideLocalDNS;
 	return {

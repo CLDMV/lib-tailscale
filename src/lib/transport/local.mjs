@@ -3,25 +3,24 @@
  *	@Project: @cldmv/lib-tailscale
  *	@Filename: src/lib/transport/local.mjs
  *	@Date: 2026-11-28T03:58:48-08:00 (1795867128)
- *	@Author: Nate Corcoran <CLDMV>
- *	@Email: <Shinrai@users.noreply.github.com>
+ *	@Author: Shinrai <CLDMV>
+ *	@Email: <git+npm@cldmv.net>
  *	-----
- *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
+ *	@Last modified by: Shinrai <CLDMV> (git+npm@cldmv.net)
+ *	@Last modified time: 2026-11-29T04:55:00-08:00 (1795947300)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
  */
 
-import { context } from "@cldmv/slothlet/runtime";
-import { LocalError, TailscaleError } from "../errors.mjs";
-import { LOCALAPI_ALLOWED_PATHS, LOCAL_API_HOST } from "../localapi-paths.mjs";
-import { transportsFor } from "../registry.mjs";
+import { context, self, instanceID } from "@cldmv/slothlet/runtime";
+import { LocalError, TailscaleError, isTailscaleError } from "../errors.mjs";
+import { transportsFor } from "#registry";
 import { withTimeout } from "../timeout.mjs";
 
 // The constants live in lib/localapi-paths.mjs (runtime-free — it sits in the
 // entry's static require(esm) graph); re-exported for the closure and readers.
-export { LOCALAPI_ALLOWED_PATHS, LOCAL_API_HOST };
+export { LOCALAPI_ALLOWED_PATHS, LOCAL_API_HOST } from "../localapi-paths.mjs";
 
 /**
  * @fileoverview The LocalAPI request path — tailscaled's local control API
@@ -51,39 +50,43 @@ export { LOCALAPI_ALLOWED_PATHS, LOCAL_API_HOST };
  * The LocalAPI is local-trust: it has no OAuth client and no scopes. It is
  * gated on configuration only — the localApi config must be present, and the
  * OS-level tailscaled operator step (the plan's G3) is the consumer's deploy
- * concern. The transport closure (lib/auth-client.mjs) additionally refuses
- * every path outside LOCALAPI_ALLOWED_PATHS, so the LocalAPI lifecycle paths
- * (logout, reset-auth, shutdown, ...) are unreachable from the library.
+ * concern. Every call names a ROUTE-TABLE LEAF: the per-instance transport
+ * closure (src/lib/auth-client.mjs, reached through the module-private
+ * `#registry`) owns the method, the path and the query — the lifecycle and
+ * debug paths (logout, reset-auth, shutdown, ...) have no route-table entry
+ * and are unreachable from the library, and a caller can never name a URL or
+ * a method (the r2 review's MA-1, LocalAPI side).
  */
 
 /**
- * Builds a LocalAPI URL.
- * @param {...string} segments path elements under /localapi/v0/
+ * The composed instance's runtime instanceID (see lib/transport/rest.mjs).
  * @returns {string}
  */
-export function localUrl(...segments) {
-	return `http://${LOCAL_API_HOST}/localapi/v0/${segments.join("/")}`;
+function instanceKey() {
+	try {
+		const id = self.slothlet.instanceID;
+		if (typeof id === "string" && id !== "") return id;
+	} catch {
+		/* self is in-call-only — fall through to the runtime export */
+	}
+	const id = instanceID;
+	return typeof id === "string" ? id : String(id);
 }
 
 /**
- * The instance's LocalAPI transport closure, or null when none is registered.
- * @returns {((url: string, init: object) => Promise<Response>)|null}
- */
-function localFetchFor() {
-	return transportsFor(context.tailscale.instance)?.localFetch ?? null;
-}
-
-/**
- * Sends one LocalAPI call. A `{ dryRun: true }` request validates and returns
- * what would be sent, and sends nothing.
+ * Sends one LocalAPI call through the instance's registered transport closure.
+ * A `{ dryRun: true }` request is answered by the closure itself — what would
+ * be sent, and nothing goes out.
  * @param {{
- *   method?: string,
- *   segments: string[],
- *   query?: string,
+ *   route: string,
+ *   peers?: boolean,
+ *   addr?: string,
+ *   name?: string,
+ *   type?: string,
  *   body?: unknown,
- *   leaf: string,
  *   dryRun?: boolean,
- * }} request
+ * }} request `route` names the closure's route-table entry; everything else
+ *   is route args. No URL, no method, no segments — the closure owns all three.
  * @returns {Promise<{ status: number, headers: Headers, json: any, text: string } | { dryRun: true, method: string, path: string, body: unknown, headers: object }>}
  * @throws {LocalError} LOCALAPI_NOT_CONFIGURED, LOCALAPI_REQUEST_FAILED, or LOCALAPI_ERROR
  * @throws {TailscaleError} TRANSPORT_UNAVAILABLE when the instance has no registered transport
@@ -96,39 +99,31 @@ export async function localRequest(request) {
 			"the LocalAPI leaves need localApi: { fetch, socket? } in createTailscale — the fetch must be a Unix-socket fetch bound to the tailscaled socket"
 		);
 	}
-	const localFetch = localFetchFor();
-	if (!localFetch) {
+	const localCall = transportsFor(instanceKey())?.local?.localCall ?? null;
+	if (!localCall) {
 		throw new TailscaleError(
 			"TRANSPORT_UNAVAILABLE",
-			`${request.leaf}: the instance's LocalAPI transport is not registered (compose through createTailscale)`
+			`${request.route}: the instance's LocalAPI transport is not registered (compose through createTailscale)`
 		);
-	}
-	const method = (request.method ?? "GET").toUpperCase();
-	const url = localUrl(...request.segments) + (request.query ? `?${request.query}` : "");
-	const headers = {
-		"Accept": "application/json",
-		"User-Agent": settings.userAgent,
-		...(request.body !== undefined ? { "Content-Type": "application/json" } : {})
-	};
-	const body = request.body === undefined ? undefined : JSON.stringify(request.body);
-	if (request.dryRun) {
-		const { search } = new URL(url);
-		return { dryRun: true, method, path: `${new URL(url).pathname}${search}`, body: request.body, headers };
 	}
 	let response;
 	try {
-		response = await localFetch(url, { method, headers, body });
+		response = await localCall(request.route, request);
 	} catch (cause) {
+		// The closure's own errors are typed (the route refusal, the userinfo
+		// guard) — rethrow them untouched; everything else is a socket failure.
+		if (isTailscaleError(cause)) throw cause;
 		if (cause?.name === "TimeoutError") {
-			throw new LocalError("LOCALAPI_REQUEST_FAILED", `${request.leaf}: the LocalAPI request timed out`);
+			throw new LocalError("LOCALAPI_REQUEST_FAILED", `${request.route}: the LocalAPI request timed out`);
 		}
-		throw new LocalError("LOCALAPI_REQUEST_FAILED", `${request.leaf}: the LocalAPI request failed (socket error or timeout)`);
+		throw new LocalError("LOCALAPI_REQUEST_FAILED", `${request.route}: the LocalAPI request failed (socket error or timeout)`);
 	}
+	if (response?.dryRun === true) return response;
 	let text;
 	try {
 		text = await withTimeout(response.text(), settings.timeoutMs);
 	} catch {
-		throw new LocalError("LOCALAPI_REQUEST_FAILED", `${request.leaf}: the LocalAPI response body could not be read (timeout)`);
+		throw new LocalError("LOCALAPI_REQUEST_FAILED", `${request.route}: the LocalAPI response body could not be read (timeout)`);
 	}
 	let json = null;
 	if (text.trim() !== "") {
@@ -147,7 +142,7 @@ export async function localRequest(request) {
 				: text.trim() !== ""
 					? text.trim().slice(0, 200)
 					: `the LocalAPI answered ${response.status}`;
-		throw new LocalError("LOCALAPI_ERROR", `${request.leaf}: ${message}`);
+		throw new LocalError("LOCALAPI_ERROR", `${request.route}: ${message}`);
 	}
 	return { status: response.status, headers: response.headers, json, text };
 }

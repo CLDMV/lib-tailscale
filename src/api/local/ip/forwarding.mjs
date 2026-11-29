@@ -35,10 +35,7 @@ import { localRequest } from "../../../lib/transport/local.mjs";
  * @throws {LocalError} LOCALAPI_NOT_CONFIGURED, LOCALAPI_REQUEST_FAILED, LOCALAPI_ERROR
  */
 export default async function forwarding() {
-	const { json } = await localRequest({
-		segments: ["check-ip-forwarding"],
-		leaf: "local.ip.forwarding"
-	});
+	const { json } = await localRequest({ route: "local.ip.forwarding" });
 	const warning = json && typeof json.Warning === "string" && json.Warning !== "" ? json.Warning : null;
 	return { ok: warning === null, warning };
 }

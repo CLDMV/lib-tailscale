@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 
 /**
  * @fileoverview `devices.list(options)` — the tailnet's devices: the nodes
@@ -38,12 +38,6 @@ import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
  * @throws {ApiError} on any other non-2xx answer
  */
 export default async function list(options = {}) {
-	const query = options?.fields === "all" ? "?fields=all" : "";
-	const { json } = await restRequest({
-		url: tailnetUrl("devices") + query,
-		access: "read",
-		scope: "devices:core:read",
-		leaf: "devices.list"
-	});
+	const { json } = await restRequest({ route: "devices.list", fields: options?.fields });
 	return Array.isArray(json?.devices) ? json.devices : [];
 }

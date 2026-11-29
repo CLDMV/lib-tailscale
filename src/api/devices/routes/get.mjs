@@ -13,7 +13,7 @@
  *
  */
 
-import { deviceUrl, restRequest } from "../../../lib/transport/rest.mjs";
+import { restRequest } from "../../../lib/transport/rest.mjs";
 
 /**
  * @fileoverview `devices.routes.get(deviceId)` — the subnet routes a device
@@ -32,12 +32,7 @@ import { deviceUrl, restRequest } from "../../../lib/transport/rest.mjs";
  * @throws {ApiError} on any other non-2xx answer
  */
 export default async function get(deviceId) {
-	const { json } = await restRequest({
-		url: deviceUrl(deviceId, "routes"),
-		access: "read",
-		scope: "devices:routes:read",
-		leaf: "devices.routes.get"
-	});
+	const { json } = await restRequest({ route: "devices.routes.get", id: deviceId });
 	return {
 		advertised: Array.isArray(json?.advertisedRoutes) ? json.advertisedRoutes : [],
 		enabled: Array.isArray(json?.enabledRoutes) ? json.enabledRoutes : []

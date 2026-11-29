@@ -73,38 +73,45 @@ describe("the composed context exposes no authenticated transport (M1)", () => {
 	});
 });
 
-describe("the transport closures refuse anything outside their own rules (M1)", () => {
-	test("the REST closure refuses a URL off the configured API base — nothing is sent", async () => {
+describe("the transport closures refuse anything outside their own rules (M1, r3 form)", () => {
+	test("the REST closure answers route-table leaf names only — no caller-chosen URL or method exists", async () => {
 		const fetch = mockFetch();
 		const transport = createRestTransport({
 			fetch,
 			oauth: READ,
 			writeOauth: WRITE,
 			apiBase: API_BASE,
+			tailnet: TAILNET,
 			timeoutMs: 30000,
 			userAgent: "@cldmv/lib-tailscale"
 		});
-		await expect(
-			transport.rest("https://attacker.example.com/steal", { method: "DELETE", headers: {} }, "write", "devices:core")
-		).rejects.toThrow();
-		await expect(
-			transport.rest("https://api.tailscale.com.evil.example.com/api/v2/x", { method: "POST" }, "write", "devices:core")
-		).rejects.toThrow();
-		// The configured base itself, outside /api/v2/, is refused too.
-		await expect(transport.rest(`${API_BASE}/other/path`, { method: "GET" }, "read", "devices:core:read")).rejects.toThrow();
-		expect(fetch.calls, JSON.stringify(fetch.calls)).toHaveLength(0);
+		// The r2 closure took (url, init, access, scope) from the caller; the r3
+		// closure takes (route, args) and owns the URL, the method and the
+		// scope — a caller-chosen URL is not expressible any more, so the
+		// attacker origins below cannot even be named.
+		await expect(transport.call("no.such.leaf", {})).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
+		await expect(transport.call("../../etc/passwd", {})).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
+		// Every route-table request goes to the configured base's /api/v2/
+		// surface and nowhere else — the closure builds the URL itself. The
+		// route served here is one the file's READ client declares.
+		const response = await transport.call("dns.nameservers.get");
+		const read = fetch.calls.find((call) => call.method === "GET");
+		expect(new URL(read.url).origin).toBe(API_BASE);
+		expect(new URL(read.url).pathname).toBe(`/api/v2/tailnet/${TAILNET}/dns/nameservers`);
+		expect(response.status).toBe(200);
+		expect(fetch.calls, JSON.stringify(fetch.calls)).toHaveLength(2); // the token exchange + the one pinned call
 	});
 
 	test("the LocalAPI closure refuses every path the leaves do not use — logout is unreachable", async () => {
 		const fetch = mockFetch();
-		const transport = createLocalTransport({ fetch, socket: LOCAL_SOCKET, timeoutMs: 30000 });
-		for (const path of ["logout", "reset-auth", "shutdown", "start", "profiles/x", "../status"]) {
-			await expect(transport.localFetch(`http://${LOCAL_HOST}/localapi/v0/${path}`, { method: "POST" })).rejects.toThrow();
+		const transport = createLocalTransport({ fetch, socket: LOCAL_SOCKET, timeoutMs: 30000, userAgent: "@cldmv/lib-tailscale" });
+		for (const route of ["logout", "reset-auth", "shutdown", "start", "profiles/x", "../status"]) {
+			await expect(transport.localCall(route, {}), route).rejects.toMatchObject({ code: "LOCALAPI_PATH_REFUSED" });
 		}
-		await expect(transport.localFetch("http://attacker.example.com/localapi/v0/status", { method: "GET" })).rejects.toThrow();
 		expect(fetch.calls, JSON.stringify(fetch.calls)).toHaveLength(0);
 		// The paths the leaves use still go through (any response resolves).
-		await transport.localFetch(`http://${LOCAL_HOST}/localapi/v0/status`, { method: "GET" });
+		await transport.localCall("local.status", {});
 		expect(fetch.calls).toHaveLength(1);
+		expect(fetch.calls[0].url).toBe(`http://${LOCAL_HOST}/localapi/v0/status?peers=false`);
 	});
 });

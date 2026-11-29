@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 
 /**
  * @fileoverview `policy.get()` — the tailnet's policy file (the ACL document)
@@ -36,12 +36,7 @@ import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
  * @throws {ApiError} on any other non-2xx answer
  */
 export default async function get() {
-	const { json, headers } = await restRequest({
-		url: tailnetUrl("acl"),
-		access: "read",
-		scope: "policy_file:read",
-		leaf: "policy.get"
-	});
+	const { json, headers } = await restRequest({ route: "policy.get" });
 	const etag = headers?.get?.("etag") ?? null;
 	return { policy: typeof json === "object" && json !== null ? json : null, etag: etag !== "" ? etag : null };
 }

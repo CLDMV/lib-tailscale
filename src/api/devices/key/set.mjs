@@ -13,7 +13,7 @@
  *
  */
 
-import { deviceUrl, restRequest } from "../../../lib/transport/rest.mjs";
+import { restRequest } from "../../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../../lib/errors.mjs";
 
 /**
@@ -42,12 +42,9 @@ export default async function set(deviceId, key = {}, options = {}) {
 		throw new TailscaleError("KEY_INVALID", "devices.key.set needs { keyExpiryDisabled: boolean }");
 	}
 	const result = await restRequest({
-		method: "POST",
-		url: deviceUrl(deviceId, "key"),
+		route: "devices.key.set",
+		id: deviceId,
 		body: { keyExpiryDisabled: key.keyExpiryDisabled },
-		access: "write",
-		scope: "devices:core",
-		leaf: "devices.key.set",
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../../lib/transport/rest.mjs";
+import { restRequest } from "../../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../../lib/errors.mjs";
 
 /**
@@ -41,12 +41,8 @@ export default async function set(preferences = {}, options = {}) {
 		throw new TailscaleError("PREFERENCES_INVALID", "dns.preferences.set needs { magicDns: boolean }");
 	}
 	const result = await restRequest({
-		method: "POST",
-		url: tailnetUrl("dns", "preferences"),
+		route: "dns.preferences.set",
 		body: { magicDNS: preferences.magicDns },
-		access: "write",
-		scope: "dns",
-		leaf: "dns.preferences.set",
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

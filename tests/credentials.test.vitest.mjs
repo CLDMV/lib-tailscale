@@ -89,8 +89,9 @@ describe("nothing the returned api exposes reads a credential back (M2)", () => 
 				localApi: { fetch: mockFetch(), socket: "/var/run/tailscale/tailscaled.socket" }
 			});
 			const contextValue = await ts.slothlet.context.get();
-			// JSON.stringify: plain data only — and the instance key (a Symbol)
-			// is dropped outright.
+			// JSON.stringify: plain data only — and there is no instance key at
+			// all any more (r3: the registry is keyed by the runtime instanceID,
+			// which the context does not carry).
 			const json = JSON.stringify(contextValue);
 			expect(leaks(json)).toBe(false);
 			expect(leaksToken(json)).toBe(false);

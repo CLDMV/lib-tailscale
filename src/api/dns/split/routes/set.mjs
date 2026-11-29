@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../../../lib/transport/rest.mjs";
+import { restRequest } from "../../../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../../../lib/errors.mjs";
 
 /**
@@ -66,12 +66,8 @@ export default async function set(splitRoutes, options = {}) {
 		}
 	}
 	const result = await restRequest({
-		method: "PATCH",
-		url: tailnetUrl("dns", "split-dns"),
+		route: "dns.split.routes.set",
 		body: splitRoutes,
-		access: "write",
-		scope: "dns",
-		leaf: "dns.split.routes.set",
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

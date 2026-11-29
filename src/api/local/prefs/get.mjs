@@ -34,6 +34,6 @@ import { normalizePrefs } from "../../../lib/prefs.mjs";
  * @throws {LocalError} LOCALAPI_NOT_CONFIGURED, LOCALAPI_REQUEST_FAILED, LOCALAPI_ERROR
  */
 export default async function get() {
-	const { json } = await localRequest({ segments: ["prefs"], leaf: "local.prefs.get" });
+	const { json } = await localRequest({ route: "local.prefs.get" });
 	return normalizePrefs(json);
 }

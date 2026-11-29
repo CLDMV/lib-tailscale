@@ -38,10 +38,6 @@ import { localRequest } from "../../lib/transport/local.mjs";
  * @throws {LocalError} LOCALAPI_NOT_CONFIGURED, LOCALAPI_REQUEST_FAILED, LOCALAPI_ERROR
  */
 export default async function status(options = {}) {
-	const { json } = await localRequest({
-		segments: ["status"],
-		query: options?.peers ? null : "peers=false",
-		leaf: "local.status"
-	});
+	const { json } = await localRequest({ route: "local.status", peers: options?.peers });
 	return json ?? {};
 }

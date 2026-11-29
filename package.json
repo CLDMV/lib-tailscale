@@ -63,6 +63,12 @@
 		},
 		"./package.json": "./package.json"
 	},
+	"imports": {
+		"#registry": {
+			"lib-tailscale-dev": "./src/lib/registry.mjs",
+			"default": "./dist/lib/registry.mjs"
+		}
+	},
 	"files": [
 		"dist/",
 		"!dist/**/*.map",

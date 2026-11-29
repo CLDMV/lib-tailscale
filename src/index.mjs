@@ -3,11 +3,11 @@
  *	@Project: @cldmv/lib-tailscale
  *	@Filename: src/index.mjs
  *	@Date: 2026-11-28T03:58:56-08:00 (1795867136)
- *	@Author: Nate Corcoran <CLDMV>
- *	@Email: <Shinrai@users.noreply.github.com>
+ *	@Author: Shinrai <CLDMV>
+ *	@Email: <git+npm@cldmv.net>
  *	-----
- *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
+ *	@Last modified by: Shinrai <CLDMV> (git+npm@cldmv.net)
+ *	@Last modified time: 2026-11-29T04:55:00-08:00 (1795947300)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -17,7 +17,7 @@ import slothlet from "@cldmv/slothlet";
 import { fileURLToPath } from "node:url";
 import { validateConfig, buildContextSettings } from "./lib/config.mjs";
 import { createRestTransport, createLocalTransport } from "./lib/auth-client.mjs";
-import { newInstanceKey, registerTransports } from "./lib/registry.mjs";
+import { registerTransports, releaseTransports } from "#registry";
 
 /**
  * @fileoverview The library entry: `createTailscale` composes the library's
@@ -25,23 +25,33 @@ import { newInstanceKey, registerTransports } from "./lib/registry.mjs";
  * returned object IS the library's slothlet api (`self.*` inside the leaves,
  * `api.slothlet.*` for management).
  *
- * The credential rule: the OAuth clients' id and secret and the bearer-token
- * cache live in transport closures this factory builds (lib/auth-client.mjs),
- * registered in the module-private per-instance registry (lib/registry.mjs)
- * under an unforgeable per-instance key. The composed context carries that key
- * and the non-secret config — never a transport, never a closure over a
- * credential (the r2 review's M1: a transport reachable through
- * `context.get()` is one call away from sending the write token to any host
- * and skipping the scope table). `context.get()` hands back plain data,
- * JSON.stringify drops the key, util.inspect shows a `Symbol()`, and nothing
- * reachable from the returned api is callable with auth. Nothing is read from
- * the environment; nothing is persisted. Each call composes a fresh instance
- * with its own token cache, so two `createTailscale` instances in one process
- * never share tokens or state (per-instance credential isolation).
+ * The credential rule (r3 form): the OAuth clients' id and secret and the
+ * bearer-token cache live in transport closures this factory builds
+ * (lib/auth-client.mjs), registered in the module-private per-instance
+ * registry (lib/registry.mjs, reached through the package `#registry`
+ * subpath) under slothlet's runtime `instanceID`. The composed context
+ * carries NO transport, NO key, NO closure over a credential — nothing on it
+ * identifies the transport, and nothing reachable from the returned api is
+ * callable with auth (the r2 review's MA-1: the context used to carry an
+ * instance symbol into a `globalThis[Symbol.for(...)]` registry, which made
+ * the credentialed `rest()` one probe away from any api holder). The
+ * registry map is a module-private `Map` that never touches globalThis; the
+ * `#registry` subpath resolves through the package `imports` map query-free,
+ * so the entry and every per-instance-loaded leaf share ONE copy of it; the
+ * entry is removed when the instance shuts down, so the credentials never
+ * outlive the instance they serve. `context.get()` hands back plain
+ * non-secret data, and the closures answer route-table leaf names only —
+ * even a leaked transport cannot name a URL, a method, a scope or an access
+ * class (lib/auth-client.mjs). Nothing is read from the environment; nothing
+ * is persisted. Each call composes a fresh instance with its own token
+ * cache, so two `createTailscale` instances in one process never share
+ * tokens or state (per-instance credential isolation).
  *
  * The OAuth token exchange lives inside the library (decided, plan §6.2): the
  * consumer hands in a client id and secret per client, the library exchanges,
- * caches and refreshes the bearer tokens itself.
+ * caches and refreshes the bearer tokens itself — each token cached until
+ * shortly before its expiry, one hour (the documented default) when the
+ * exchange answers no `expires_in`.
  *
  * There is no host-mount surface: no `api.add` manifest, no exported api dir.
  * Callers that embed the library (the Digby drivers) call the factory from
@@ -74,6 +84,9 @@ import { newInstanceKey, registerTransports } from "./lib/registry.mjs";
  *   that needs TLS pinning or a proxy hands in a fetch that does it.
  *   `tailnet` — the tailnet id for tailnet-scoped calls; the documented "-"
  *   shorthand (the credential's own tailnet) is the default.
+ *   `apiBase` — optional API base. `https:` always; `http:` only for a
+ *   loopback host (127.0.0.1, ::1, localhost); no userinfo, no other scheme
+ *   (a `javascript:` or `ftp:` apiBase is refused — ConfigError).
  *   `oauth` — the primary OAuth client. `writeOauth` — the separate write
  *   client; when present, write leaves use it and read leaves keep using
  *   `oauth` (read/write scope separation). Each client may declare `scopes`
@@ -88,7 +101,8 @@ import { newInstanceKey, registerTransports } from "./lib/registry.mjs";
  *   `capabilities()`, `devices.list()`, `devices.routes.get()/.approve()`,
  *   `dns.get()`, `dns.split.routes.set()/.replace()`, `policy.get()/.set()`,
  *   `local.status()`, `local.prefs.patch()`.
- * @throws {ConfigError} on a missing fetch, a bad client shape, or a bad localApi
+ * @throws {ConfigError} on a missing fetch, a bad client shape, a bad localApi,
+ *   or an unusable apiBase
  *
  * @example
  * import { createTailscale } from "@cldmv/lib-tailscale";
@@ -116,39 +130,43 @@ export async function createTailscale(config = {}) {
 	validateConfig({ ...config, oauth, writeOauth });
 
 	// The secret state goes into the transport closures, registered in the
-	// module-private per-instance registry under an unforgeable key; the
-	// context gets only that key and the non-secret settings.
+	// module-private per-instance registry under slothlet's runtime instanceID;
+	// the context gets only the non-secret settings — no transport, no key.
 	const settings = buildContextSettings({ ...config, oauth, writeOauth });
-	const instanceKey = newInstanceKey();
-	registerTransports(instanceKey, {
-		rest: createRestTransport({
-			fetch: config.fetch,
-			oauth,
-			writeOauth,
-			apiBase: settings.apiBase,
-			timeoutMs: settings.timeoutMs,
-			userAgent: settings.userAgent
-		}).rest,
-		localFetch:
-			createLocalTransport(
-				config.localApi ? { fetch: config.localApi.fetch, socket: config.localApi.socket ?? null, timeoutMs: settings.timeoutMs } : null
-			)?.localFetch ?? null
-	});
-	return slothlet({
+	const composed = await slothlet({
 		// A path string in node mode: the api/ folder next to this entry,
 		// resolved the same from src/ and from dist/.
 		base: fileURLToPath(new URL("./api/", import.meta.url)),
 		mode: "eager",
 		context: {
-			tailscale: {
-				...settings,
-				// The per-instance key. A fresh Symbol — unforgeable, dropped by
-				// JSON.stringify, shown as Symbol() by inspect, and useless without
-				// the module-private registry. No transport rides the context.
-				instance: instanceKey
-			}
+			tailscale: settings
 		}
 	});
+	registerTransports(composed.slothlet.instanceID, {
+		rest: createRestTransport({
+			fetch: config.fetch,
+			oauth,
+			writeOauth,
+			apiBase: settings.apiBase,
+			tailnet: settings.tailnet,
+			timeoutMs: settings.timeoutMs,
+			userAgent: settings.userAgent
+		}),
+		local: createLocalTransport(
+			config.localApi
+				? {
+						fetch: config.localApi.fetch,
+						socket: config.localApi.socket ?? null,
+						timeoutMs: settings.timeoutMs,
+						userAgent: settings.userAgent
+					}
+				: null
+		)
+	});
+	// The registry entry dies with the instance: after a shutdown the
+	// credentials are unreachable from anywhere in the process.
+	composed.slothlet.lifecycle.on("shutdown", () => releaseTransports(composed.slothlet.instanceID));
+	return composed;
 }
 
 export default createTailscale;

@@ -50,11 +50,7 @@ export default async function query(name, type) {
 	if (type !== undefined && (typeof type !== "string" || type.trim() === "")) {
 		throw new TailscaleError("DNS_QUERY_TYPE_INVALID", 'local.dns.query\'s type must be a DNS type string ("A", "AAAA", ...) when given');
 	}
-	const { json } = await localRequest({
-		segments: ["dns-query"],
-		query: `name=${encodeURIComponent(name.trim())}${type ? `&type=${encodeURIComponent(type.trim())}` : ""}`,
-		leaf: "local.dns.query"
-	});
+	const { json } = await localRequest({ route: "local.dns.query", name, type });
 	return {
 		bytes: typeof json?.Bytes === "string" ? json.Bytes : null,
 		resolvers: Array.isArray(json?.Resolvers) ? json.Resolvers : []

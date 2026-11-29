@@ -13,8 +13,6 @@
  *
  */
 
-import { context } from "@cldmv/slothlet/runtime";
-import { ScopeError } from "./errors.mjs";
 import { pickClient, scopeSatisfies } from "./scope-match.mjs";
 
 /**
@@ -68,10 +66,13 @@ import { pickClient, scopeSatisfies } from "./scope-match.mjs";
 export { pickClient, scopeSatisfies };
 
 /**
- * The required scope per leaf, keyed by the leaf's api path. `read` leaves
- * resolve to the primary client (or the write client — a write-scoped client
- * includes read access); `write` leaves resolve to the separate write client
- * when one is configured, else the primary client.
+ * The required scope per leaf, keyed by the leaf's api path. This table pins
+ * the api-facing side of the scope rule (capabilities() reports against it);
+ * the transport closures (lib/auth-client.mjs) carry the same values on their
+ * own route tables and enforce them at call time. `read` leaves resolve to
+ * the primary client (or the write client — a write-scoped client includes
+ * read access); `write` leaves resolve to the separate write client when one
+ * is configured, else the primary client.
  * @type {Record<string, { access: "read"|"write", scope: string }>}
  */
 export const LEAF_SCOPES = {
@@ -96,48 +97,3 @@ export const LEAF_SCOPES = {
 	"keys.create": { access: "write", scope: "auth_keys" },
 	"keys.delete": { access: "write", scope: "auth_keys" }
 };
-
-/**
- * Resolves which configured client serves a role, by access class.
- * @param {"read"|"write"} access
- * @returns {{ scopes: string[]|null, tags: string[]|null }|null} the client's
- *   non-secret declaration, or null when none is configured
- */
-export function clientFor(access) {
-	const settings = context.tailscale;
-	if (access === "write") return settings.clients.write ?? settings.clients.read;
-	return settings.clients.read ?? settings.clients.write;
-}
-
-/**
- * Asserts the leaf's scope is servable, before any request is sent. A client
- * that declares no scopes is not enforced locally (the server decides — see
- * the file header); otherwise the first preferred candidate whose declared
- * scopes satisfy the requirement wins, so a read leaf falls back to the write
- * client when the primary's declarations lack the family.
- * @param {"read"|"write"} access the leaf's access class
- * @param {string} scope the leaf's required scope
- * @param {string} leaf the api path naming the caller in the error
- * @throws {ScopeError} SCOPE_CLIENT_MISSING when no client is configured, or
- *   SCOPE_WRITE_NOT_GRANTED / SCOPE_READ_NOT_GRANTED when the configured
- *   client(s) declare scopes and none satisfies the required scope
- */
-export function assertScope(access, scope, leaf) {
-	const settings = context.tailscale;
-	const candidates = access === "write" ? [settings.clients.write, settings.clients.read] : [settings.clients.read, settings.clients.write];
-	const present = candidates.filter(Boolean);
-	if (present.length === 0) {
-		throw new ScopeError(
-			"SCOPE_CLIENT_MISSING",
-			`${leaf} needs an OAuth client — no client is configured (pass oauth${access === "write" ? " and/or writeOauth" : ""} to createTailscale)`
-		);
-	}
-	if (pickClient(present, scope)) return;
-	const declared = present.filter((candidate) => Array.isArray(candidate.scopes) && candidate.scopes.length > 0);
-	const lists =
-		declared.length === 1 ? JSON.stringify(declared[0].scopes) : declared.map((candidate) => JSON.stringify(candidate.scopes)).join(" / ");
-	throw new ScopeError(
-		access === "write" ? "SCOPE_WRITE_NOT_GRANTED" : "SCOPE_READ_NOT_GRANTED",
-		`${leaf} needs the ${scope} scope and the configured client(s) declared ${lists}`
-	);
-}

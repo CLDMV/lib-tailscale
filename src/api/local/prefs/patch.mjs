@@ -56,30 +56,14 @@ export default async function patch(patch, options = {}) {
 		for (const field of Object.keys(maskedPrefs)) {
 			if (!field.endsWith("Set")) prefs[field] = maskedPrefs[field];
 		}
-		const check = await localRequest({
-			method: "POST",
-			segments: ["check-prefs"],
-			body: prefs,
-			leaf: "local.prefs.patch(dryRun)"
-		});
+		const check = await localRequest({ route: "local.prefs.patch.check", body: prefs });
 		// serveCheckPrefs answers { error: string } — empty on success, the
 		// validation message otherwise.
 		if (check.json && typeof check.json.error === "string" && check.json.error !== "") {
 			throw new LocalError("LOCALAPI_ERROR", `local.prefs.patch: the patch does not validate — ${check.json.error}`);
 		}
-		return localRequest({
-			method: "PATCH",
-			segments: ["prefs"],
-			body: maskedPrefs,
-			leaf: "local.prefs.patch",
-			dryRun: true
-		});
+		return localRequest({ route: "local.prefs.patch", body: maskedPrefs, dryRun: true });
 	}
-	const { json } = await localRequest({
-		method: "PATCH",
-		segments: ["prefs"],
-		body: maskedPrefs,
-		leaf: "local.prefs.patch"
-	});
+	const { json } = await localRequest({ route: "local.prefs.patch", body: maskedPrefs });
 	return normalizePrefs(json);
 }

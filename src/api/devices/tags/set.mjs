@@ -13,7 +13,7 @@
  *
  */
 
-import { deviceUrl, restRequest } from "../../../lib/transport/rest.mjs";
+import { restRequest } from "../../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../../lib/errors.mjs";
 
 /**
@@ -42,12 +42,9 @@ export default async function set(deviceId, tags, options = {}) {
 		throw new TailscaleError("TAGS_INVALID", "devices.tags.set needs an array of tag strings (the full list — the POST replaces it)");
 	}
 	const result = await restRequest({
-		method: "POST",
-		url: deviceUrl(deviceId, "tags"),
+		route: "devices.tags.set",
+		id: deviceId,
 		body: { tags },
-		access: "write",
-		scope: "devices:core",
-		leaf: "devices.tags.set",
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

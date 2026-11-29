@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../../lib/transport/rest.mjs";
+import { restRequest } from "../../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../../lib/errors.mjs";
 
 /**
@@ -46,12 +46,8 @@ export default async function set(servers, options = {}) {
 		);
 	}
 	const result = await restRequest({
-		method: "POST",
-		url: tailnetUrl("dns", "nameservers"),
+		route: "dns.nameservers.set",
 		body: { dns: servers },
-		access: "write",
-		scope: "dns",
-		leaf: "dns.nameservers.set",
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

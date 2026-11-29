@@ -21,12 +21,12 @@ import { ConfigError } from "./errors.mjs";
  * The credential rule (binding): the secrets — both OAuth clients' id and
  * secret, and the token cache the exchange keeps — live in transport closures
  * the factory builds (`lib/auth-client.mjs`), registered in the module-private
- * per-instance registry (`lib/registry.mjs`) under an unforgeable per-instance
- * key. The context carries only non-secret config plus that key — never a
- * transport, never a closure over a credential (the r2 review's M1):
- * `context.get()` hands back plain data, JSON.stringify drops the key,
- * inspect shows a `Symbol()`, and nothing reachable from the api is callable
- * with auth. Nothing is read from the environment; nothing is persisted.
+ * per-instance registry (`lib/registry.mjs`, reached through the package
+ * `#registry` subpath) under slothlet's runtime `instanceID`. The context
+ * carries only non-secret config — never a transport, never a key, never a
+ * closure over a credential (the r2 review's MA-1): `context.get()` hands
+ * back plain data, and nothing reachable from the api is callable with auth.
+ * Nothing is read from the environment; nothing is persisted.
  *
  * Config keys:
  *   tailnet    — the tailnet id for tailnet-scoped REST calls. Optional; the
@@ -36,6 +36,10 @@ import { ConfigError } from "./errors.mjs";
  *                including the token exchange. The library never opens
  *                sockets itself.
  *   apiBase    — optional API base (default "https://api.tailscale.com").
+ *                `https:` always; `http:` only for a loopback host (127.0.0.1,
+ *                ::1, localhost); no userinfo; no other scheme — anything else
+ *                (javascript:, ftp:, a plain-http remote host) is refused with
+ *                CONFIG_API_BASE_INVALID (the r3 review's S-A).
  *   oauth      — the primary client: { clientId, clientSecret, scopes?, tags? }.
  *   writeOauth — optional separate write client, same shape. When present,
  *                write leaves use it and read leaves keep using `oauth`
@@ -84,9 +88,45 @@ function validateClient(client, label) {
 }
 
 /**
+ * Validates the API base (the r3 review's S-A): `https:` always; `http:` only
+ * for a loopback host (127.0.0.1, ::1, localhost — a plain-http base on any
+ * other host would carry the bearer token in cleartext); userinfo refused
+ * (the OAuth client's id and secret belong to the exchange's Basic header,
+ * never a URL); any other scheme — `javascript:`, `ftp:`, ... — refused.
+ * @param {string|undefined|null} apiBase
+ * @throws {ConfigError} CONFIG_API_BASE_INVALID on an unusable apiBase
+ */
+function validateApiBase(apiBase) {
+	if (apiBase === undefined || apiBase === null) return;
+	if (typeof apiBase !== "string" || apiBase.trim() === "") {
+		throw new ConfigError("CONFIG_API_BASE_INVALID", "apiBase must be a non-empty URL string when given");
+	}
+	let url;
+	try {
+		url = new URL(apiBase);
+	} catch {
+		throw new ConfigError("CONFIG_API_BASE_INVALID", `apiBase must be an absolute URL, got ${JSON.stringify(apiBase)}`);
+	}
+	if (url.username !== "" || url.password !== "") {
+		throw new ConfigError(
+			"CONFIG_API_BASE_INVALID",
+			"apiBase must not carry userinfo — the OAuth client's id and secret belong to the token exchange, never a URL"
+		);
+	}
+	const loopback = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
+	if (url.protocol === "https:") return;
+	if (url.protocol === "http:" && loopback.has(url.hostname)) return;
+	throw new ConfigError(
+		"CONFIG_API_BASE_INVALID",
+		`apiBase must be https: (or http: on a loopback host for local development), got ${JSON.stringify(apiBase)}`
+	);
+}
+
+/**
  * Validates the factory config.
  * @param {object} config the resolved factory config
- * @throws {ConfigError} on a missing fetch, a bad client shape, or a bad localApi
+ * @throws {ConfigError} on a missing fetch, a bad client shape, a bad localApi,
+ *   or an unusable apiBase
  */
 export function validateConfig(config) {
 	if (typeof config?.fetch !== "function") {
@@ -95,6 +135,7 @@ export function validateConfig(config) {
 	if (config.tailnet !== undefined && config.tailnet !== null && (typeof config.tailnet !== "string" || config.tailnet.trim() === "")) {
 		throw new ConfigError("CONFIG_TAILNET_INVALID", "tailnet must be a non-empty string (the documented '-' shorthand is the default)");
 	}
+	validateApiBase(config.apiBase);
 	validateClient(config.oauth, "oauth");
 	validateClient(config.writeOauth, "writeOauth");
 

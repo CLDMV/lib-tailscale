@@ -39,10 +39,6 @@ export default async function whois(addr) {
 	if (typeof addr !== "string" || addr.trim() === "") {
 		throw new TailscaleError("WHOIS_ADDR_INVALID", "local.whois needs the remote address as `ip` or `ip:port`");
 	}
-	const { json } = await localRequest({
-		segments: ["whois"],
-		query: `addr=${encodeURIComponent(addr.trim())}`,
-		leaf: "local.whois"
-	});
+	const { json } = await localRequest({ route: "local.whois", addr });
 	return json ?? {};
 }

@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "./transport/rest.mjs";
+import { restRequest } from "./transport/rest.mjs";
 
 /**
  * @fileoverview The policy-validation core, shared by the `policy.validate`
@@ -38,16 +38,15 @@ import { tailnetUrl, restRequest } from "./transport/rest.mjs";
 export async function validatePolicy(policy) {
 	try {
 		const { json } = await restRequest({
-			method: "POST",
-			url: tailnetUrl("acl", "validate"),
+			route: "policy.validate",
 			body: policy,
-			contentType: typeof policy === "string" ? "application/hujson" : "application/json",
-			access: "read",
-			scope: "policy_file:read",
-			leaf: "policy.validate"
+			contentType: typeof policy === "string" ? "application/hujson" : "application/json"
 		});
-		// A 200 with an empty body passes. Any non-empty body is the APIError
-		// shape — the ACL-test failure rows ride in `data`.
+		// The 200 rule, picked once: ANY non-empty body on a 200 is a failure
+		// answer — the APIError shape with the ACL-test rows riding in `data`
+		// (the official Go client treats a non-empty 200 body the same way: an
+		// empty body passes, a body that parses means the tests failed). A 200
+		// is only "valid" when the body is empty.
 		if (json) {
 			const failures = Array.isArray(json.data) ? json.data : [];
 			return { valid: false, failures };

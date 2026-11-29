@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 
 /**
  * @fileoverview `keys.list(options)` — the tailnet's auth keys (and, with
@@ -32,11 +32,6 @@ import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
  * @throws {ApiError} on any other non-2xx answer
  */
 export default async function list(options = {}) {
-	const { json } = await restRequest({
-		url: tailnetUrl("keys") + (options?.all ? "?all=true" : ""),
-		access: "read",
-		scope: "auth_keys:read",
-		leaf: "keys.list"
-	});
+	const { json } = await restRequest({ route: "keys.list", all: options?.all === true });
 	return Array.isArray(json?.keys) ? json.keys : [];
 }

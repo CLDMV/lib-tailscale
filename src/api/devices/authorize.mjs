@@ -13,7 +13,7 @@
  *
  */
 
-import { deviceUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 
 /**
  * @fileoverview `devices.authorize(deviceId, authorized)` — marks a device as
@@ -36,12 +36,9 @@ import { deviceUrl, restRequest } from "../../lib/transport/rest.mjs";
  */
 export default async function authorize(deviceId, authorized = true, options = {}) {
 	const result = await restRequest({
-		method: "POST",
-		url: deviceUrl(deviceId, "authorized"),
+		route: "devices.authorize",
+		id: deviceId,
 		body: { authorized: authorized === true },
-		access: "write",
-		scope: "devices:core",
-		leaf: "devices.authorize",
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

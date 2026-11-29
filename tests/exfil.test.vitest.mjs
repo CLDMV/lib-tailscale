@@ -1,0 +1,307 @@
+/**
+ *
+ *	@Project: @cldmv/lib-tailscale
+ *	@Filename: tests/exfil.test.vitest.mjs
+ *	@Date: 2026-11-29T05:10:00-08:00 (1795948200)
+ *	@Author: Shinrai <CLDMV>
+ *	@Email: <git+npm@cldmv.net>
+ *	-----
+ *	@Last modified by: Shinrai <CLDMV> (git+npm@cldmv.net)
+ *	@Last modified time: 2026-11-29T05:10:00-08:00 (1795948200)
+ *	-----
+ *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
+ *
+ */
+
+import { describe, expect, test } from "vitest";
+import { createTailscale } from "@cldmv/lib-tailscale";
+import { createRestTransport, createLocalTransport } from "../src/lib/auth-client.mjs";
+import { registerTransports, transportsFor } from "#registry";
+import { ScopeError } from "../src/lib/errors.mjs";
+import {
+	mockFetch,
+	createMockFetch,
+	oauthTokenRoute,
+	API_BASE,
+	TAILNET,
+	DEVICE_ID,
+	CLIENT_ID,
+	CLIENT_SECRET,
+	WRITE_CLIENT_ID,
+	WRITE_CLIENT_SECRET,
+	tokenRequestOf
+} from "./helpers/routes.mjs";
+
+/**
+ * @fileoverview The MA-1 sweep (r3): the credentials live in a module-private
+ * transport registry keyed by slothlet's runtime instanceID — the composed
+ * context carries NO transport and NO key of any kind, and the registry itself
+ * never touches globalThis. These tests run the r2 reviewer's exact probes
+ * (the two-line `context.get()` + `globalThis[Symbol.for(...)]` walk, the
+ * keys-write-labelled-"dns" probe, and the getOwnPropertySymbols variant — a
+ * caller holding the context AND globalThis cannot reach a credentialed
+ * function), pin the transport closures' route-table contract (leaf names
+ * only; the closure owns the method, the path, the scope and the dry-run
+ * gate; every id slot is validated here), pin the S-A apiBase validation and
+ * the S-B ScopeError passthrough, and prove the one-copy property the design
+ * rides on: the entry's registration is visible to the leaves (and to this
+ * test) through ONE shared `#registry` copy.
+ */
+
+const READ = { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, scopes: ["dns:read", "devices:core:read"] };
+const WRITE = { clientId: WRITE_CLIENT_ID, clientSecret: WRITE_CLIENT_SECRET, scopes: ["dns", "devices:core", "auth_keys"] };
+const LOCAL_SOCKET = "/var/run/tailscale/tailscaled.socket";
+const LOCAL_HOST = "local-tailscaled.sock";
+
+/** Every recorded wire call that carries a bearer token or a non-GET write. */
+const credentialed = (fetch) =>
+	fetch.calls.filter(
+		(call) => String(call.headers?.Authorization ?? call.headers?.authorization ?? "").startsWith("Bearer") || call.method !== "GET"
+	);
+
+const show = (calls) => JSON.stringify(calls.map((call) => `${call.method} ${call.url} auth=${String(call.headers?.Authorization ?? "")}`));
+
+describe("globalThis hygiene (run first — the probes below must not pre-pollute)", () => {
+	test("composing an instance adds no library-owned key to globalThis", async () => {
+		const before = Reflect.ownKeys(globalThis);
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		// Slothlet's own instance-import machinery and undici's dispatcher land
+		// process-wide symbols during any composition; they are not ours.
+		const foreign = /Symbol\(undici\.globalDispatcher|Symbol\(@cldmv\/slothlet\.instanceImport/;
+		const added = Reflect.ownKeys(globalThis).filter((key) => !before.includes(key) && !foreign.test(String(key)));
+		expect(added, `composing an instance added library keys to globalThis: ${added.map(String)}`).toEqual([]);
+		await ts.slothlet.shutdown();
+	});
+});
+
+describe("MA-1: the context and globalThis reach no credentialed transport", () => {
+	test("the reviewer's probe — the two lines cannot send DELETE /api/v2/device/<id>", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ, writeOauth: WRITE });
+		// The reviewer's exact two lines (r2 review, MA-1). At the r2 tip the
+		// first line read the instance symbol off the context and the second
+		// walked the globalThis registry to a credentialed rest().
+		const key = (await ts.slothlet.context.get()).tailscale.instance;
+		let reached = false;
+		try {
+			const closure = globalThis[Symbol.for("@cldmv/lib-tailscale.transportRegistry")].get(key);
+			await closure.rest(`${API_BASE}/api/v2/device/${DEVICE_ID}`, { method: "DELETE", headers: {} }, "write", "devices:core");
+			reached = true;
+		} catch {
+			/* the safe side: the probe could not reach a credentialed function */
+		}
+		expect(reached, "the reviewer's probe reached a credentialed transport and sent its request").toBe(false);
+		expect(credentialed(fetch), show(credentialed(fetch))).toEqual([]);
+		await ts.slothlet.shutdown();
+	});
+
+	test('the reviewer\'s keys probe — a POST /tailnet/-/keys labelled scope "dns" cannot ride the write client', async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ, writeOauth: WRITE });
+		const key = (await ts.slothlet.context.get()).tailscale.instance;
+		let reached = false;
+		try {
+			const closure = globalThis[Symbol.for("@cldmv/lib-tailscale.transportRegistry")].get(key);
+			await closure.rest(
+				`${API_BASE}/api/v2/tailnet/-/keys`,
+				{ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
+				"write",
+				"dns"
+			);
+			reached = true;
+		} catch {
+			/* the safe side */
+		}
+		expect(reached, "the reviewer's keys probe reached a credentialed transport").toBe(false);
+		expect(credentialed(fetch), show(credentialed(fetch))).toEqual([]);
+		await ts.slothlet.shutdown();
+	});
+
+	test("the getOwnPropertySymbols variant — every symbol on globalThis is a dead end", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ, writeOauth: WRITE });
+		const key = (await ts.slothlet.context.get()).tailscale.instance;
+		expect(Object.getOwnPropertySymbols((await ts.slothlet.context.get()).tailscale)).toHaveLength(0);
+		let reached = false;
+		for (const symbol of Object.getOwnPropertySymbols(globalThis)) {
+			const value = globalThis[symbol];
+			if (!value || typeof value.get !== "function") continue;
+			try {
+				const closure = value.get(key);
+				if (closure && typeof closure.rest === "function") {
+					await closure.rest(`${API_BASE}/api/v2/device/${DEVICE_ID}`, { method: "DELETE", headers: {} }, "write", "devices:core");
+					reached = true;
+				}
+			} catch {
+				/* a symbol that refuses is the safe side */
+			}
+		}
+		expect(reached, "a probe walking every globalThis symbol reached a credentialed transport").toBe(false);
+		expect(credentialed(fetch), show(credentialed(fetch))).toEqual([]);
+		await ts.slothlet.shutdown();
+	});
+});
+
+describe("the one-copy registry: registered by the entry, visible to the leaves, released on shutdown", () => {
+	test("shutting an instance down releases its registry entry — the credentials do not outlive it", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		const id = ts.slothlet.instanceID;
+		// The entry registered under the runtime instanceID, and THIS test sees
+		// the same map through its own `#registry` import — one copy (the r2
+		// registry needed the reviewer's globalThis walk to say this).
+		expect(transportsFor(id)).not.toBe(null);
+		await ts.slothlet.shutdown();
+		expect(transportsFor(id)).toBe(null);
+	});
+
+	test("two instances in one process keep their transports (and tokens) separate", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const first = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		const second = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		expect(transportsFor(first.slothlet.instanceID)).not.toBe(transportsFor(second.slothlet.instanceID));
+		const firstDns = await first.dns.get();
+		const secondDns = await second.dns.get();
+		// Each instance exchanged its own token on its own fetch — nothing shared.
+		expect(firstDns.nameservers).toHaveLength(2);
+		expect(secondDns.nameservers).toHaveLength(2);
+		expect(tokenRequestOf(fetch, 0).call).not.toBe(tokenRequestOf(fetch, 1).call);
+		await first.slothlet.shutdown();
+		await second.slothlet.shutdown();
+		expect(transportsFor(first.slothlet.instanceID)).toBe(null);
+		expect(transportsFor(second.slothlet.instanceID)).toBe(null);
+	});
+});
+
+describe("the REST closure answers route-table leaf names only (MA-1 fix contract)", () => {
+	/** A REST closure over the mock, composed exactly as the factory composes it. */
+	function restClosure(fetch, oauth = READ, writeOauth = WRITE) {
+		return createRestTransport({
+			fetch,
+			oauth,
+			writeOauth,
+			apiBase: API_BASE,
+			tailnet: TAILNET,
+			timeoutMs: 30000,
+			userAgent: "@cldmv/lib-tailscale"
+		});
+	}
+
+	test("call() resolves a route name to its pinned request — no URL, method or scope from the caller", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const transport = restClosure(fetch);
+		await transport.call("keys.delete", { id: "k0123456789abcdef" });
+		const del = fetch.calls.find((call) => call.method === "DELETE");
+		expect(del?.pathname).toBe(`/api/v2/tailnet/${TAILNET}/keys/k0123456789abcdef`);
+		expect(String(del?.headers.Authorization)).toMatch(/^Bearer tskey-/);
+		await expect(transport.call("no.such.leaf", {})).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
+		await expect(transport.call("../../etc/passwd", {})).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
+	});
+
+	test("call() validates the id slot itself — missing, empty, dot, dot-dot and slash refused, nothing sent", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const transport = restClosure(fetch);
+		for (const id of [undefined, null, "", ".", "..", "a/b"]) {
+			await expect(transport.call("keys.delete", { id }), `id ${JSON.stringify(id)}`).rejects.toMatchObject({
+				code: "KEY_ID_INVALID"
+			});
+		}
+		expect(fetch.calls.some((call) => call.method === "DELETE")).toBe(false);
+		// A slash-carrying id is refused outright — it never reaches the URL.
+		// Nothing was sent at all: the id validation runs before the token
+		// exchange (the closure owns the whole request build).
+		expect(fetch.calls, JSON.stringify(fetch.calls)).toHaveLength(0);
+	});
+
+	test("call() with dryRun answers the plan and sends nothing — the closure owns the gate", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const transport = restClosure(fetch);
+		const plan = await transport.call("keys.delete", { id: "k0123456789abcdef", dryRun: true });
+		expect(plan).toEqual({
+			dryRun: true,
+			method: "DELETE",
+			path: `/api/v2/tailnet/${TAILNET}/keys/k0123456789abcdef`,
+			body: undefined,
+			headers: expect.objectContaining({ "Accept": "application/json" })
+		});
+		// The Authorization header is not in the plan — the token never leaves the closure.
+		expect(JSON.stringify(plan.headers)).not.toMatch(/Bearer|tskey-/);
+		expect(fetch.calls.some((call) => call.method === "DELETE")).toBe(false);
+	});
+
+	test("call() asserts the scope itself — a read-only client cannot drive a write, the exchange included", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const transport = restClosure(fetch, READ, null);
+		await expect(transport.call("keys.create", { body: {} })).rejects.toMatchObject({ code: "SCOPE_WRITE_NOT_GRANTED" });
+		// Zero requests in total — the token exchange included (the scope
+		// assertion runs before any wire traffic).
+		expect(fetch.calls, JSON.stringify(fetch.calls)).toHaveLength(0);
+	});
+
+	test("call() with no configured client refuses with SCOPE_CLIENT_MISSING", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const transport = restClosure(fetch, null, null);
+		await expect(transport.call("dns.nameservers.get")).rejects.toMatchObject({ code: "SCOPE_CLIENT_MISSING" });
+		expect(fetch.calls).toHaveLength(0);
+	});
+});
+
+describe("S-B: a ScopeError from the transport closure is rethrown, not rebranded", () => {
+	test("a closure-thrown ScopeError surfaces as the ScopeError, not REST_REQUEST_FAILED", async () => {
+		const fetch = mockFetch();
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ, writeOauth: WRITE });
+		// Register a stub closure for the instance — the same module-private map
+		// the entry registered in, through this test's own `#registry` import.
+		registerTransports(ts.slothlet.instanceID, {
+			rest: {
+				call: async () => {
+					throw new ScopeError("SCOPE_WRITE_NOT_GRANTED", "injected: the closure refused the scope");
+				}
+			},
+			local: null
+		});
+		await expect(ts.keys.delete("k0123456789abcdef")).rejects.toMatchObject({ code: "SCOPE_WRITE_NOT_GRANTED" });
+		await ts.slothlet.shutdown();
+	});
+});
+
+describe("the LocalAPI closure answers route-table leaf names only", () => {
+	function localClosure(routes) {
+		const fetch = createMockFetch(routes);
+		const transport = createLocalTransport({ fetch, socket: LOCAL_SOCKET, timeoutMs: 30000, userAgent: "@cldmv/lib-tailscale" });
+		return { fetch, transport };
+	}
+
+	test("localCall() resolves a route name to its pinned request and refuses everything else", async () => {
+		const { fetch, transport } = localClosure([{ path: "/localapi/v0/status", body: { Version: "1.90.4" } }]);
+		const response = await transport.localCall("local.status", {});
+		expect(response.status).toBe(200);
+		expect(fetch.calls[0].pathname).toBe("/localapi/v0/status");
+		expect(new URL(fetch.calls[0].url).search).toBe("?peers=false");
+		// The URL the closure builds carries no authority credentials.
+		expect(new URL(fetch.calls[0].url).host).toBe(LOCAL_HOST);
+		expect(new URL(fetch.calls[0].url).username).toBe("");
+		expect(new URL(fetch.calls[0].url).password).toBe("");
+		// The lifecycle and debug surfaces have no route-table entry — logout is
+		// unreachable through the library.
+		for (const route of ["logout", "reset-auth", "shutdown", "start", "profiles/x", "../status"]) {
+			await expect(transport.localCall(route, {}), route).rejects.toMatchObject({ code: "LOCALAPI_PATH_REFUSED" });
+		}
+		// And the URLs the closure builds never carry userinfo.
+		expect(fetch.calls.every((call) => new URL(call.url).username === "" && new URL(call.url).password === "")).toBe(true);
+	});
+
+	test("localCall() with dryRun answers the plan and sends nothing", async () => {
+		const { fetch, transport } = localClosure([{ path: "/localapi/v0/prefs", body: { WantRunning: true } }]);
+		const plan = await transport.localCall("local.prefs.patch", { body: { WantRunning: true, WantRunningSet: true }, dryRun: true });
+		expect(plan).toEqual({
+			dryRun: true,
+			method: "PATCH",
+			path: "/localapi/v0/prefs",
+			body: { WantRunning: true, WantRunningSet: true },
+			headers: expect.objectContaining({ "Accept": "application/json" })
+		});
+		expect(fetch.calls.some((call) => call.method === "PATCH")).toBe(false);
+	});
+});

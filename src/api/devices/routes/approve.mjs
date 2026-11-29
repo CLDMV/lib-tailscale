@@ -13,7 +13,7 @@
  *
  */
 
-import { deviceUrl, restRequest } from "../../../lib/transport/rest.mjs";
+import { restRequest } from "../../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../../lib/errors.mjs";
 
 /**
@@ -50,12 +50,9 @@ export default async function approve(deviceId, prefixes, options = {}) {
 		);
 	}
 	const result = await restRequest({
-		method: "POST",
-		url: deviceUrl(deviceId, "routes"),
+		route: "devices.routes.approve",
+		id: deviceId,
 		body: { routes: prefixes },
-		access: "write",
-		scope: "devices:routes",
-		leaf: "devices.routes.approve",
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

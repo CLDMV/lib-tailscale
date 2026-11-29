@@ -13,7 +13,7 @@
  *
  */
 
-import { tailnetUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 import { TailscaleError } from "../../lib/errors.mjs";
 
 /**
@@ -38,11 +38,8 @@ export default async function del(keyId, options = {}) {
 		throw new TailscaleError("KEY_ID_INVALID", `keys.delete needs a key id without a slash, got ${JSON.stringify(keyId)}`);
 	}
 	const result = await restRequest({
-		method: "DELETE",
-		url: tailnetUrl("keys", keyId),
-		access: "write",
-		scope: "auth_keys",
-		leaf: "keys.delete",
+		route: "keys.delete",
+		id: keyId,
 		dryRun: options?.dryRun === true
 	});
 	if (result.dryRun) return result;

@@ -13,7 +13,7 @@
  *
  */
 
-import { deviceUrl, restRequest } from "../../lib/transport/rest.mjs";
+import { restRequest } from "../../lib/transport/rest.mjs";
 
 /**
  * @fileoverview `devices.get(deviceId, options)` — one device by id: the
@@ -34,12 +34,6 @@ import { deviceUrl, restRequest } from "../../lib/transport/rest.mjs";
  * @throws {ApiError} on any other non-2xx answer
  */
 export default async function get(deviceId, options = {}) {
-	const query = options?.fields === "all" ? "?fields=all" : "";
-	const { json } = await restRequest({
-		url: deviceUrl(deviceId) + query,
-		access: "read",
-		scope: "devices:core:read",
-		leaf: "devices.get"
-	});
+	const { json } = await restRequest({ route: "devices.get", id: deviceId, fields: options?.fields });
 	return json ?? {};
 }

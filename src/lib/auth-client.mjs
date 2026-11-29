@@ -3,11 +3,11 @@
  *	@Project: @cldmv/lib-tailscale
  *	@Filename: src/lib/auth-client.mjs
  *	@Date: 2026-11-28T03:58:29-08:00 (1795867109)
- *	@Author: Nate Corcoran <CLDMV>
- *	@Email: <Shinrai@users.noreply.github.com>
+ *	@Author: Shinrai <CLDMV>
+ *	@Email: <git+npm@cldmv.net>
  *	-----
- *	@Last modified by: Nate Corcoran <CLDMV> (Shinrai@users.noreply.github.com)
- *	@Last modified time: 2026-11-28T15:11:32-08:00 (1795907492)
+ *	@Last modified by: Shinrai <CLDMV> (git+npm@cldmv.net)
+ *	@Last modified time: 2026-11-29T04:55:00-08:00 (1795947300)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -15,21 +15,36 @@
 
 import { AuthError, LocalError, ScopeError, TailscaleError } from "./errors.mjs";
 import { withTimeout } from "./timeout.mjs";
-import { LOCALAPI_ALLOWED_PATHS, LOCAL_API_HOST } from "./localapi-paths.mjs";
+import { LOCAL_API_HOST } from "./localapi-paths.mjs";
 import { pickClient } from "./scope-match.mjs";
 
 /**
- * @fileoverview The auth transport — where the credentials live. The factory
+ * @fileoverview The auth transports — where the credentials live. The factory
  * (`createTailscale`) calls `createRestTransport` and `createLocalTransport`
- * once per composed instance; the OAuth clients' id and secret and the
- * bearer-token cache are closed over here and registered in the module-private
- * per-instance registry (lib/registry.mjs) under an unforgeable per-instance
- * key. The composed context carries that key — NOT the closures (the r2
- * review's M1: a transport on the context is one call away from sending the
- * write token to any host and skipping the scope table). Nothing the returned
- * api exposes reaches a credential value or a callable transport; the closures
- * themselves additionally refuse anything outside their own rules (an
- * off-origin REST URL, a LocalAPI path the leaves do not use).
+ * once per composed instance and registers the returned closures in the
+ * module-private registry (src/lib/registry.mjs, reached through the package
+ * `#registry` subpath and keyed by slothlet's runtime instanceID); the
+ * composed context carries no transport and no key (the r2 review's MA-1: the
+ * context used to carry an instance symbol and the registry used to hang off
+ * `globalThis[Symbol.for(...)]`, so the reviewer's probe walked from
+ * `context.get()` to a credentialed `rest(url, init, "write", scope)`).
+ *
+ * The closures answer ROUTE-TABLE LEAF NAMES only (the r3 design, the landed
+ * reference is lib-unifi r4): `(leafName, args)` in, the closure decides the
+ * method, the path, the scope and the dry-run gate — a caller never passes a
+ * URL, a method, a scope or an access class, so even a leaked transport can
+ * do nothing a leaf cannot. The route tables live here:
+ *
+ *   - `REST_PLANS` — every /api/v2/ request the library sends, keyed by route
+ *     name. The path templates are grounded in the official Go client
+ *     (tailscale/tailscale-client-go-v2 at f9e92a86) and Tailscale's published
+ *     scope table; every id slot is validated here (missing, empty, "." and
+ *     ".." refused — an unrefused ".." would normalize onto the parent
+ *     resource — and a slash-carrying id stays percent-encoded inside its one
+ *     segment).
+ *   - `LOCAL_PLANS` — every LocalAPI request, keyed by route name; the
+ *     lifecycle and debug paths (logout, reset-auth, shutdown, ...) have no
+ *     entry and are unreachable.
  *
  * The token exchange is inside the library (decided, plan §6.2), grounded in
  * Tailscale's published OAuth docs (https://tailscale.com/kb/1215/oauth-clients,
@@ -67,6 +82,273 @@ const DEFAULT_TOKEN_TTL_S = 3600;
 const REST_PREFIX = "/api/v2/";
 
 /**
+ * The /api/v2/ route table: route name → plan. The closures answer these
+ * names only. `required` is the scope the call needs (Tailscale's published
+ * scope table — the same values lib/scopes.mjs's LEAF_SCOPES pins for the
+ * api-facing side); `access` is the class that resolves the client; `label`
+ * names the caller in error messages.
+ * @type {Record<string, {
+ *   method: string,
+ *   scope: "tailnet"|"device",
+ *   segs: string[],
+ *   access: "read"|"write",
+ *   required: string,
+ *   label: string,
+ *   needsId?: "deviceId"|"keyId",
+ *   idCode?: string,
+ *   fields?: boolean,
+ *   all?: boolean,
+ * }>}
+ */
+const REST_PLANS = {
+	"devices.list": {
+		method: "GET",
+		scope: "tailnet",
+		segs: ["devices"],
+		access: "read",
+		required: "devices:core:read",
+		label: "devices.list",
+		fields: true
+	},
+	"devices.get": {
+		method: "GET",
+		scope: "device",
+		segs: [],
+		access: "read",
+		required: "devices:core:read",
+		label: "devices.get",
+		needsId: "deviceId",
+		idCode: "DEVICE_ID_INVALID",
+		fields: true
+	},
+	"devices.authorize": {
+		method: "POST",
+		scope: "device",
+		segs: ["authorized"],
+		access: "write",
+		required: "devices:core",
+		label: "devices.authorize",
+		needsId: "deviceId",
+		idCode: "DEVICE_ID_INVALID"
+	},
+	"devices.rename": {
+		method: "POST",
+		scope: "device",
+		segs: ["name"],
+		access: "write",
+		required: "devices:core",
+		label: "devices.rename",
+		needsId: "deviceId",
+		idCode: "DEVICE_ID_INVALID"
+	},
+	"devices.tags.set": {
+		method: "POST",
+		scope: "device",
+		segs: ["tags"],
+		access: "write",
+		required: "devices:core",
+		label: "devices.tags.set",
+		needsId: "deviceId",
+		idCode: "DEVICE_ID_INVALID"
+	},
+	"devices.key.set": {
+		method: "POST",
+		scope: "device",
+		segs: ["key"],
+		access: "write",
+		required: "devices:core",
+		label: "devices.key.set",
+		needsId: "deviceId",
+		idCode: "DEVICE_ID_INVALID"
+	},
+	"devices.routes.get": {
+		method: "GET",
+		scope: "device",
+		segs: ["routes"],
+		access: "read",
+		required: "devices:routes:read",
+		label: "devices.routes.get",
+		needsId: "deviceId",
+		idCode: "DEVICE_ID_INVALID"
+	},
+	"devices.routes.approve": {
+		method: "POST",
+		scope: "device",
+		segs: ["routes"],
+		access: "write",
+		required: "devices:routes",
+		label: "devices.routes.approve",
+		needsId: "deviceId",
+		idCode: "DEVICE_ID_INVALID"
+	},
+	"dns.nameservers.get": {
+		method: "GET",
+		scope: "tailnet",
+		segs: ["dns", "nameservers"],
+		access: "read",
+		required: "dns:read",
+		label: "dns.get"
+	},
+	"dns.searchpaths.get": {
+		method: "GET",
+		scope: "tailnet",
+		segs: ["dns", "searchpaths"],
+		access: "read",
+		required: "dns:read",
+		label: "dns.get"
+	},
+	"dns.preferences.get": {
+		method: "GET",
+		scope: "tailnet",
+		segs: ["dns", "preferences"],
+		access: "read",
+		required: "dns:read",
+		label: "dns.get"
+	},
+	"dns.splitdns.get": {
+		method: "GET",
+		scope: "tailnet",
+		segs: ["dns", "split-dns"],
+		access: "read",
+		required: "dns:read",
+		label: "dns.get"
+	},
+	// The alpha dns/configuration endpoint — read tolerantly by the dns.get leaf.
+	"dns.configuration.get": {
+		method: "GET",
+		scope: "tailnet",
+		segs: ["dns", "configuration"],
+		access: "read",
+		required: "dns:read",
+		label: "dns.get"
+	},
+	"dns.nameservers.set": {
+		method: "POST",
+		scope: "tailnet",
+		segs: ["dns", "nameservers"],
+		access: "write",
+		required: "dns",
+		label: "dns.nameservers.set"
+	},
+	"dns.search.paths.set": {
+		method: "POST",
+		scope: "tailnet",
+		segs: ["dns", "searchpaths"],
+		access: "write",
+		required: "dns",
+		label: "dns.search.paths.set"
+	},
+	"dns.preferences.set": {
+		method: "POST",
+		scope: "tailnet",
+		segs: ["dns", "preferences"],
+		access: "write",
+		required: "dns",
+		label: "dns.preferences.set"
+	},
+	"dns.split.routes.set": {
+		method: "PATCH",
+		scope: "tailnet",
+		segs: ["dns", "split-dns"],
+		access: "write",
+		required: "dns",
+		label: "dns.split.routes.set"
+	},
+	"dns.split.routes.replace": {
+		method: "PUT",
+		scope: "tailnet",
+		segs: ["dns", "split-dns"],
+		access: "write",
+		required: "dns",
+		label: "dns.split.routes.replace"
+	},
+	"policy.get": { method: "GET", scope: "tailnet", segs: ["acl"], access: "read", required: "policy_file:read", label: "policy.get" },
+	"policy.validate": {
+		method: "POST",
+		scope: "tailnet",
+		segs: ["acl", "validate"],
+		access: "read",
+		required: "policy_file:read",
+		label: "policy.validate"
+	},
+	"policy.set": { method: "POST", scope: "tailnet", segs: ["acl"], access: "write", required: "policy_file", label: "policy.set" },
+	"keys.list": {
+		method: "GET",
+		scope: "tailnet",
+		segs: ["keys"],
+		access: "read",
+		required: "auth_keys:read",
+		label: "keys.list",
+		all: true
+	},
+	"keys.create": { method: "POST", scope: "tailnet", segs: ["keys"], access: "write", required: "auth_keys", label: "keys.create" },
+	"keys.delete": {
+		method: "DELETE",
+		scope: "tailnet",
+		segs: ["keys"],
+		access: "write",
+		required: "auth_keys",
+		label: "keys.delete",
+		needsId: "keyId",
+		idCode: "KEY_ID_INVALID"
+	}
+};
+
+/**
+ * The LocalAPI route table: route name → plan. Every path is fixed here —
+ * tailscaled's lifecycle and debug surfaces (logout, reset-auth, shutdown,
+ * start, profiles/, debug*) have no entry and are unreachable.
+ * @type {Record<string, {
+ *   method: string,
+ *   segs: string[],
+ *   label: string,
+ *   query?: (args: object) => string|null,
+ * }>}
+ */
+const LOCAL_PLANS = {
+	"local.status": { method: "GET", segs: ["status"], label: "local.status", query: (args) => (args?.peers ? null : "peers=false") },
+	"local.whois": {
+		method: "GET",
+		segs: ["whois"],
+		label: "local.whois",
+		query: (args) => `addr=${encodeURIComponent(String(args?.addr ?? "").trim())}`
+	},
+	"local.prefs.get": { method: "GET", segs: ["prefs"], label: "local.prefs.get" },
+	"local.prefs.check": { method: "POST", segs: ["check-prefs"], label: "local.prefs.check" },
+	// The same validator, driven by local.prefs.patch's dry run — the label
+	// names the calling leaf in the error message.
+	"local.prefs.patch.check": { method: "POST", segs: ["check-prefs"], label: "local.prefs.patch(dryRun)" },
+	"local.prefs.patch": { method: "PATCH", segs: ["prefs"], label: "local.prefs.patch" },
+	"local.ip.forwarding": { method: "GET", segs: ["check-ip-forwarding"], label: "local.ip.forwarding" },
+	"local.dns.query": {
+		method: "GET",
+		segs: ["dns-query"],
+		label: "local.dns.query",
+		query: (args) =>
+			`name=${encodeURIComponent(String(args?.name ?? "").trim())}${args?.type ? `&type=${encodeURIComponent(String(args.type).trim())}` : ""}`
+	}
+};
+
+/**
+ * Validates one path-substitution slot: a missing, empty, `.` or `..` value is
+ * refused — an unrefused `..` normalizes onto the parent resource, and a
+ * missing id used to send `DELETE …/{id}` literally. A slash-carrying id stays
+ * inside its one segment: the substitution percent-encodes it, so it can never
+ * resolve onto a neighbouring path.
+ * @param {string} label the route's caller-facing label (for the error message)
+ * @param {string} slot the slot name
+ * @param {string} code the typed error code (DEVICE_ID_INVALID / KEY_ID_INVALID)
+ * @param {unknown} value the caller's value
+ * @returns {string} the validated value
+ */
+function requireId(label, slot, code, value) {
+	if (typeof value !== "string" || value.trim() === "" || value === "." || value === ".." || value.includes("/")) {
+		throw new TailscaleError(code, `${label} needs a ${slot} without a slash, got ${JSON.stringify(value)}`);
+	}
+	return value;
+}
+
+/**
  * Builds the per-instance REST transport closure.
  *
  * @param {{
@@ -74,10 +356,11 @@ const REST_PREFIX = "/api/v2/";
  *   oauth: { clientId: string, clientSecret: string, scopes?: string[], tags?: string[] } | null,
  *   writeOauth: above | null,
  *   apiBase: string,
+ *   tailnet: string,
  *   timeoutMs: number,
  *   userAgent: string,
  * }} auth
- * @returns {{ rest: (url: string, init: object, role: "read"|"write") => Promise<Response> }}
+ * @returns {{ call: (route: string, args?: object) => Promise<Response|object> }}
  */
 export function createRestTransport(auth) {
 	// The secret state: both clients and the per-client token cache. Client
@@ -182,56 +465,128 @@ export function createRestTransport(auth) {
 		}
 	}
 
+	/**
+	 * Asserts the route's scope against the closure's own client declarations,
+	 * before any request is sent (the exchange included). A client that
+	 * declares no scopes is not enforced locally (the server decides — see
+	 * lib/scopes.mjs); otherwise the first preferred candidate whose declared
+	 * scopes satisfy the requirement wins.
+	 * @param {{ access: "read"|"write", required: string, label: string }} plan
+	 * @returns {object} the client config serving the call
+	 * @throws {ScopeError} SCOPE_CLIENT_MISSING when no client is configured,
+	 *   or SCOPE_WRITE_NOT_GRANTED / SCOPE_READ_NOT_GRANTED when the configured
+	 *   client(s) declare scopes and none satisfies the required scope
+	 */
+	function assertPlanScope(plan) {
+		const present = candidatesFor(plan.access).filter(Boolean);
+		if (present.length === 0) {
+			throw new ScopeError(
+				"SCOPE_CLIENT_MISSING",
+				`${plan.label} needs an OAuth client — no client is configured (pass oauth${plan.access === "write" ? " and/or writeOauth" : ""} to createTailscale)`
+			);
+		}
+		const clientConfig = pickClient(present, plan.required);
+		if (!clientConfig) {
+			const declared = present.filter((candidate) => Array.isArray(candidate.scopes) && candidate.scopes.length > 0);
+			const lists =
+				declared.length === 1
+					? JSON.stringify(declared[0].scopes)
+					: declared.map((candidate) => JSON.stringify(candidate.scopes)).join(" / ");
+			throw new ScopeError(
+				plan.access === "write" ? "SCOPE_WRITE_NOT_GRANTED" : "SCOPE_READ_NOT_GRANTED",
+				`${plan.label} needs the ${plan.required} scope and the configured client(s) declared ${lists}`
+			);
+		}
+		return clientConfig;
+	}
+
+	/**
+	 * Resolves a route to its full URL: the plan's method and path template,
+	 * the id slot validated and percent-encoded here, the query the plan
+	 * itself derives from the args.
+	 * @param {object} plan a REST_PLANS entry
+	 * @param {object} args the caller's args ({ id?, fields?, all? })
+	 * @returns {string} the absolute URL on the configured API base
+	 */
+	function routeUrl(plan, args) {
+		let id = null;
+		if (plan.needsId) id = requireId(plan.label, plan.needsId, plan.idCode, args?.id);
+		const segments =
+			plan.scope === "device"
+				? ["device", encodeURIComponent(id), ...plan.segs]
+				: ["tailnet", encodeURIComponent(auth.tailnet), ...plan.segs, ...(plan.needsId ? [encodeURIComponent(id)] : [])];
+		let search = "";
+		if (plan.fields && args?.fields === "all") search = "?fields=all";
+		else if (plan.all && args?.all === true) search = "?all=true";
+		return `${auth.apiBase}${REST_PREFIX}${segments.join("/")}${search}`;
+	}
+
+	/**
+	 * Builds the request headers for a route: Accept and User-Agent always,
+	 * Content-Type when a body rides, plus the caller's extra headers (an
+	 * If-Match for the policy write). No Authorization here — the token is
+	 * added at send time from the closure.
+	 * @param {object} plan
+	 * @param {object} args
+	 * @returns {Record<string,string>}
+	 */
+	function routeHeaders(plan, args) {
+		return {
+			"Accept": "application/json",
+			"User-Agent": auth.userAgent,
+			...(args?.body !== undefined ? { "Content-Type": args.contentType ?? "application/json" } : {}),
+			...(args?.headers ?? {})
+		};
+	}
+
 	return {
 		/**
-		 * Sends one authenticated REST request as the client whose declared
-		 * scopes serve the call. The init carries the lib-built headers (no
-		 * Authorization — the token is added here, from the closure). The URL
-		 * must be the configured API base's own `/api/v2/` surface: the closure
-		 * is module-private, but it still refuses anything else, so a future
-		 * caller cannot walk the token off-origin. A 401 drops the cached token
-		 * and retries the exchange once.
-		 * @param {string} url
-		 * @param {object} init
-		 * @param {"read"|"write"} access
-		 * @param {string} scope the call's required scope
-		 * @returns {Promise<Response>}
+		 * Sends one route-table request: `(route, args)` in, the closure decides
+		 * the method, the path, the scope and the dry-run gate. Unknown route
+		 * names are refused — the closure answers route-table leaf names only.
+		 *
+		 * @param {string} route a REST_PLANS key
+		 * @param {{
+		 *   id?: string,
+		 *   fields?: string,
+		 *   all?: boolean,
+		 *   body?: unknown,
+		 *   contentType?: string,
+		 *   headers?: Record<string,string>,
+		 *   dryRun?: boolean,
+		 * }} [args]
+		 * @returns {Promise<Response | { dryRun: true, method: string, path: string, body: unknown, headers: object }>}
+		 *   the fetch Response, or the dry-run plan (what would have been sent,
+		 *   without the Authorization header — nothing goes to the wire)
+		 * @throws {TailscaleError} ROUTE_REFUSED on an unknown route name
+		 * @throws {ScopeError} when the configured client(s) lack the route's scope
+		 * @throws {TailscaleError} DEVICE_ID_INVALID / KEY_ID_INVALID on a bad id slot
+		 * @throws {AuthError} when the token exchange fails
 		 */
-		rest: async (url, init, access, scope) => {
-			let target;
-			try {
-				target = new URL(String(url));
-			} catch {
+		call: async (route, args = {}) => {
+			const name = String(route ?? "");
+			const plan = REST_PLANS[name];
+			if (!plan) {
 				throw new TailscaleError(
-					"REST_URL_REFUSED",
-					`rest() sends only to the configured API base's /api/v2/ surface, not ${JSON.stringify(String(url))}`
+					"ROUTE_REFUSED",
+					`no route-table entry for ${JSON.stringify(name)} — the transport answers route-table leaf names only`
 				);
 			}
-			const base = new URL(auth.apiBase);
-			if (
-				target.origin !== base.origin ||
-				!target.pathname.startsWith(base.pathname === "/" ? REST_PREFIX : `${base.pathname}${REST_PREFIX}`)
-			) {
-				throw new TailscaleError(
-					"REST_URL_REFUSED",
-					`rest() sends only to the configured API base's /api/v2/ surface (${base.origin}), not ${target.origin}${target.pathname}`
-				);
-			}
-			const clientConfig = pickClient(candidatesFor(access), scope);
-			if (!clientConfig) {
-				// Unreachable through the leaves (the scope assertion runs first);
-				// a direct call meets the same refusal.
-				throw new ScopeError(
-					access === "write" ? "SCOPE_WRITE_NOT_GRANTED" : "SCOPE_READ_NOT_GRANTED",
-					`the configured client(s) declared scopes that do not include ${scope}`
-				);
+			const clientConfig = assertPlanScope(plan);
+			const url = routeUrl(plan, args);
+			const headers = routeHeaders(plan, args);
+			const body = args?.body === undefined ? undefined : typeof args.body === "string" ? args.body : JSON.stringify(args.body);
+			if (args?.dryRun === true) {
+				const target = new URL(url);
+				return { dryRun: true, method: plan.method, path: `${target.pathname}${target.search}`, body: args.body, headers };
 			}
 			const send = async (token) =>
 				withTimeout(
-					auth.fetch(target.toString(), {
-						...init,
+					auth.fetch(url, {
+						method: plan.method,
 						redirect: "manual",
-						headers: { ...init.headers, Authorization: `Bearer ${token}` },
+						headers: { ...headers, Authorization: `Bearer ${token}` },
+						body,
 						signal: AbortSignal.timeout(auth.timeoutMs)
 					}),
 					auth.timeoutMs
@@ -251,35 +606,57 @@ export function createRestTransport(auth) {
 /**
  * Builds the per-instance LocalAPI transport closure — the Unix-socket fetch
  * the consumer injected. The closure only sends to tailscaled's own LocalAPI
- * host, and only to the exact paths the library's leaves use — logout, reset
+ * host, and only to the exact paths its route table carries — logout, reset
  * and every other lifecycle path are unreachable through it.
  * @param {{ fetch: typeof fetch, socket: string|null, timeoutMs: number }} localApi
- * @returns {{ localFetch: (url: string, init: object) => Promise<Response> } | null}
+ * @returns {{ localCall: (route: string, args?: object) => Promise<Response|object> } | null}
  */
 export function createLocalTransport(localApi) {
 	if (!localApi) return null;
 	return {
-		localFetch: async (url, init) => {
-			let target;
-			try {
-				target = new URL(String(url));
-			} catch {
-				throw new LocalError("LOCALAPI_PATH_REFUSED", `localFetch() sends only to ${LOCAL_API_HOST}'s /localapi/v0/ surface`);
-			}
-			const prefix = `/localapi/v0/`;
-			if (
-				target.host !== LOCAL_API_HOST ||
-				target.protocol !== "http:" ||
-				!target.pathname.startsWith(prefix) ||
-				!LOCALAPI_ALLOWED_PATHS.has(target.pathname.slice(prefix.length))
-			) {
+		/**
+		 * Sends one LocalAPI route-table request: `(route, args)` in, the
+		 * closure decides the method, the path and the query. Unknown route
+		 * names are refused — the closure answers route-table leaf names only.
+		 *
+		 * @param {string} route a LOCAL_PLANS key
+		 * @param {{ peers?: boolean, addr?: string, name?: string, type?: string, body?: unknown, dryRun?: boolean }} [args]
+		 * @returns {Promise<Response | { dryRun: true, method: string, path: string, body: unknown, headers: object }>}
+		 * @throws {LocalError} LOCALAPI_PATH_REFUSED on an unknown route name
+		 */
+		localCall: async (route, args = {}) => {
+			const name = String(route ?? "");
+			const plan = LOCAL_PLANS[name];
+			if (!plan) {
 				throw new LocalError(
 					"LOCALAPI_PATH_REFUSED",
-					`localFetch() only takes the LocalAPI paths the library's leaves use, not ${target.pathname}`
+					`no LocalAPI route-table entry for ${JSON.stringify(name)} — the transport answers route-table leaf names only`
 				);
 			}
+			const query = plan.query ? plan.query(args) : null;
+			const url = `http://${LOCAL_API_HOST}/localapi/v0/${plan.segs.join("/")}${query ? `?${query}` : ""}`;
+			// The closure builds its own URLs from fixed parts; the userinfo guard
+			// is defence in depth — a LocalAPI URL must never carry credentials
+			// in its authority component.
+			const target = new URL(url);
+			if (target.username !== "" || target.password !== "") {
+				throw new LocalError("LOCALAPI_PATH_REFUSED", `a LocalAPI URL must not carry userinfo, not ${target.host}`);
+			}
+			const headers = {
+				"Accept": "application/json",
+				"User-Agent": localApi.userAgent,
+				...(args?.body !== undefined ? { "Content-Type": "application/json" } : {})
+			};
+			if (args?.dryRun === true) {
+				return { dryRun: true, method: plan.method, path: `${target.pathname}${target.search}`, body: args.body, headers };
+			}
 			return withTimeout(
-				localApi.fetch(target.toString(), { ...init, signal: AbortSignal.timeout(localApi.timeoutMs) }),
+				localApi.fetch(target.toString(), {
+					method: plan.method,
+					headers,
+					body: args?.body === undefined ? undefined : JSON.stringify(args.body),
+					signal: AbortSignal.timeout(localApi.timeoutMs)
+				}),
 				localApi.timeoutMs
 			);
 		}
