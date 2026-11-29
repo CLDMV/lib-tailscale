@@ -16,8 +16,7 @@
 import { describe, expect, test } from "vitest";
 import { createTailscale } from "@cldmv/lib-tailscale";
 import { createRestTransport, createLocalTransport } from "../src/lib/auth-client.mjs";
-import { registerTransports, transportsFor } from "#registry";
-import { ScopeError } from "../src/lib/errors.mjs";
+import { registerTransports, transportsFor, registeredIds } from "#registry";
 import {
 	mockFetch,
 	createMockFetch,
@@ -289,18 +288,105 @@ describe("S-A: the apiBase is validated at the factory", () => {
 describe("S-B: a ScopeError from the transport closure is rethrown, not rebranded", () => {
 	test("a closure-thrown ScopeError surfaces as the ScopeError, not REST_REQUEST_FAILED", async () => {
 		const fetch = mockFetch();
-		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ, writeOauth: WRITE });
-		// Register a stub closure for the instance — the same module-private map
-		// the entry registered in, through this test's own `#registry` import.
-		registerTransports(ts.slothlet.instanceID, {
-			rest: {
-				call: async () => {
-					throw new ScopeError("SCOPE_WRITE_NOT_GRANTED", "injected: the closure refused the scope");
-				}
-			},
-			local: null
+		// The READ client declares no auth_keys scope, so the closure's own
+		// scope assertion throws the ScopeError inside transport.call — through
+		// restRequest's catch, which must rethrow it untouched (rebranding it
+		// REST_REQUEST_FAILED was the r3 review's S-B; the write-once registry
+		// no longer lets a test inject a stub closure, so the real path carries
+		// the assertion).
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		await expect(ts.keys.delete("k0123456789abcdef")).rejects.toMatchObject({
+			code: "SCOPE_WRITE_NOT_GRANTED",
+			name: "ScopeError"
 		});
-		await expect(ts.keys.delete("k0123456789abcdef")).rejects.toMatchObject({ code: "SCOPE_WRITE_NOT_GRANTED" });
+		// The refusal happened inside the closure, before any wire traffic.
+		expect(fetch.calls).toHaveLength(0);
+		await ts.slothlet.shutdown();
+	});
+});
+
+describe("the registry path — imported by file path: private, write-once, released only by its own wiring", () => {
+	// The registry FILE the active condition serves — src/ in a checkout (the
+	// lib-tailscale-dev condition), dist/ in the built package (npm run
+	// test:dist). The literal-relative specifier resolves through the same
+	// resolver the package's #registry subpath resolves through, so the import
+	// lands on the ONE copy the entry and the leaves share — a computed
+	// file:// URL is externalized by the ssr runner and loads a SECOND copy
+	// of the module, which is why this is not a URL import.
+	const registrySpecifier = import.meta.env?.MODE === "dist" ? "../dist/lib/registry.mjs" : "../src/lib/registry.mjs";
+	/** The registry module reached by its file path. */
+	const byPath = () => import(registrySpecifier);
+
+	test("the file-path import is the ONE copy the leaves see — the enumeration shows the live ids", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		const registry = await byPath();
+		// The entry the factory's init registered is visible through BOTH
+		// reads — the file-path import and this test's own #registry import —
+		// one module copy shared by the entry, the leaves and this test (the
+		// same-module proof and the enumeration together).
+		expect(registry.registeredIds()).toContain(ts.slothlet.instanceID);
+		expect(registeredIds()).toContain(ts.slothlet.instanceID);
+		expect(registry.transportsFor(ts.slothlet.instanceID)).toBe(transportsFor(ts.slothlet.instanceID));
+		await ts.slothlet.shutdown();
+		// And the enumeration answers release, too: the shut-down id is gone.
+		expect(registry.registeredIds()).not.toContain(ts.slothlet.instanceID);
+	});
+
+	test("the registry exports no release — a stranger that can name the id cannot drop the entry", async () => {
+		const fetch = mockFetch();
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		const registry = await byPath();
+		// The whole export surface: register (write-once), read, enumerate, and
+		// the lifecycle handler factory. No release, no delete, no clear — the
+		// bulk release is not exported.
+		expect(Object.keys(registry).sort()).toEqual(["lifecycleHandlers", "registerTransports", "registeredIds", "transportsFor"]);
+		// A stranger registering over the live id throws — the entry cannot be
+		// swapped, and nothing else reaches the map to drop it.
+		expect(() => registerTransports(ts.slothlet.instanceID, { call: async () => {}, page: null })).toThrow(/write-once/);
+		expect(registry.registeredIds()).toContain(ts.slothlet.instanceID);
+		// The entry still serves the leaf exactly as before the stranger's move.
+		const dns = await ts.dns.get();
+		expect(dns.nameservers).toHaveLength(2);
+		await ts.slothlet.shutdown();
+	});
+
+	test("a stolen entry can do nothing a leaf cannot", async () => {
+		const fetch = mockFetch();
+		// The localApi lane rides along so the entry carries a real page too.
+		const ts = await createTailscale({
+			fetch,
+			tailnet: TAILNET,
+			oauth: READ,
+			localApi: { fetch: mockFetch(), socket: LOCAL_SOCKET }
+		});
+		const entry = transportsFor(ts.slothlet.instanceID);
+		// The entry exposes ONLY call and page — nothing else to steal.
+		expect(Object.keys(entry).sort()).toEqual(["call", "page"]);
+		// The r2 reviewer's probe in the entry's own terms: a caller-chosen URL
+		// and method are not expressible — the route name is not a URL, and a
+		// real route name with a write the READ client never declared is
+		// scope-refused before any wire traffic.
+		await expect(entry.call(`${API_BASE}/api/v2/device/${DEVICE_ID}`, { method: "DELETE" })).rejects.toMatchObject({
+			code: "ROUTE_REFUSED"
+		});
+		await expect(entry.call("devices.authorize", { id: DEVICE_ID })).rejects.toMatchObject({
+			code: "SCOPE_WRITE_NOT_GRANTED"
+		});
+		expect(credentialed(fetch), show(credentialed(fetch))).toEqual([]);
+		// What it CAN do is exactly what the leaf can: the pinned route, with
+		// the closure owning the method, the path, the scope and the dry-run
+		// gate — a READ-served route's dry-run plan carries no credential (and
+		// a write route's dry run is scope-refused exactly as the leaf's would
+		// be — the closure asserts the scope before the gate).
+		const plan = await entry.call("dns.nameservers.get", { dryRun: true });
+		expect(plan).toMatchObject({ dryRun: true, method: "GET", path: `/api/v2/tailnet/${TAILNET}/dns/nameservers` });
+		expect(JSON.stringify(plan.headers)).not.toMatch(/Bearer|tskey-/);
+		await expect(entry.call("keys.delete", { id: "k0123456789abcdef", dryRun: true })).rejects.toMatchObject({
+			code: "SCOPE_WRITE_NOT_GRANTED"
+		});
+		// The page lane refuses everything outside the LocalAPI route table.
+		await expect(entry.page("logout", {})).rejects.toMatchObject({ code: "LOCALAPI_PATH_REFUSED" });
 		await ts.slothlet.shutdown();
 	});
 });
@@ -312,9 +398,9 @@ describe("the LocalAPI closure answers route-table leaf names only", () => {
 		return { fetch, transport };
 	}
 
-	test("localCall() resolves a route name to its pinned request and refuses everything else", async () => {
+	test("page() resolves a route name to its pinned request and refuses everything else", async () => {
 		const { fetch, transport } = localClosure([{ path: "/localapi/v0/status", body: { Version: "1.90.4" } }]);
-		const response = await transport.localCall("local.status", {});
+		const response = await transport.page("local.status", {});
 		expect(response.status).toBe(200);
 		expect(fetch.calls[0].pathname).toBe("/localapi/v0/status");
 		expect(new URL(fetch.calls[0].url).search).toBe("?peers=false");
@@ -325,15 +411,15 @@ describe("the LocalAPI closure answers route-table leaf names only", () => {
 		// The lifecycle and debug surfaces have no route-table entry — logout is
 		// unreachable through the library.
 		for (const route of ["logout", "reset-auth", "shutdown", "start", "profiles/x", "../status"]) {
-			await expect(transport.localCall(route, {}), route).rejects.toMatchObject({ code: "LOCALAPI_PATH_REFUSED" });
+			await expect(transport.page(route, {}), route).rejects.toMatchObject({ code: "LOCALAPI_PATH_REFUSED" });
 		}
 		// And the URLs the closure builds never carry userinfo.
 		expect(fetch.calls.every((call) => new URL(call.url).username === "" && new URL(call.url).password === "")).toBe(true);
 	});
 
-	test("localCall() with dryRun answers the plan and sends nothing", async () => {
+	test("page() with dryRun answers the plan and sends nothing", async () => {
 		const { fetch, transport } = localClosure([{ path: "/localapi/v0/prefs", body: { WantRunning: true } }]);
-		const plan = await transport.localCall("local.prefs.patch", { body: { WantRunning: true, WantRunningSet: true }, dryRun: true });
+		const plan = await transport.page("local.prefs.patch", { body: { WantRunning: true, WantRunningSet: true }, dryRun: true });
 		expect(plan).toEqual({
 			dryRun: true,
 			method: "PATCH",

@@ -17,7 +17,7 @@ import slothlet from "@cldmv/slothlet";
 import { fileURLToPath } from "node:url";
 import { validateConfig, buildContextSettings } from "./lib/config.mjs";
 import { createRestTransport, createLocalTransport } from "./lib/auth-client.mjs";
-import { registerTransports, releaseTransports } from "#registry";
+import { lifecycleHandlers } from "#registry";
 
 /**
  * @fileoverview The library entry: `createTailscale` composes the library's
@@ -133,6 +133,30 @@ export async function createTailscale(config = {}) {
 	// module-private per-instance registry under slothlet's runtime instanceID;
 	// the context gets only the non-secret settings — no transport, no key.
 	const settings = buildContextSettings({ ...config, oauth, writeOauth });
+	// The closures are built before composition so the registry's config-level
+	// `init` subscriber can register them — the registered entry exposes ONLY
+	// `call(leafName, args)` (the REST route table) and `page(leafName, args)`
+	// (the LocalAPI route table); page is null without a localApi config.
+	const rest = createRestTransport({
+		fetch: config.fetch,
+		oauth,
+		writeOauth,
+		apiBase: settings.apiBase,
+		tailnet: settings.tailnet,
+		timeoutMs: settings.timeoutMs,
+		userAgent: settings.userAgent
+	});
+	const local = createLocalTransport(
+		config.localApi
+			? {
+					fetch: config.localApi.fetch,
+					socket: config.localApi.socket ?? null,
+					timeoutMs: settings.timeoutMs,
+					userAgent: settings.userAgent
+				}
+			: null
+	);
+	const transports = { call: rest.call, page: local ? local.page : null };
 	const composed = await slothlet({
 		// A path string in node mode: the api/ folder next to this entry,
 		// resolved the same from src/ and from dist/.
@@ -140,32 +164,14 @@ export async function createTailscale(config = {}) {
 		mode: "eager",
 		context: {
 			tailscale: settings
-		}
+		},
+		// The registry entry's whole life is wired through the CONFIG-LEVEL
+		// lifecycle subscribers (not a runtime `lifecycle.on`, which a reload
+		// drops with the old emitter): `init` registers the transports under
+		// the new instance's id, `shutdown` releases them — after a shutdown
+		// the credentials are unreachable from anywhere in the process.
+		lifecycle: lifecycleHandlers(transports)
 	});
-	registerTransports(composed.slothlet.instanceID, {
-		rest: createRestTransport({
-			fetch: config.fetch,
-			oauth,
-			writeOauth,
-			apiBase: settings.apiBase,
-			tailnet: settings.tailnet,
-			timeoutMs: settings.timeoutMs,
-			userAgent: settings.userAgent
-		}),
-		local: createLocalTransport(
-			config.localApi
-				? {
-						fetch: config.localApi.fetch,
-						socket: config.localApi.socket ?? null,
-						timeoutMs: settings.timeoutMs,
-						userAgent: settings.userAgent
-					}
-				: null
-		)
-	});
-	// The registry entry dies with the instance: after a shutdown the
-	// credentials are unreachable from anywhere in the process.
-	composed.slothlet.lifecycle.on("shutdown", () => releaseTransports(composed.slothlet.instanceID));
 	return composed;
 }
 

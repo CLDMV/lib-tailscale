@@ -86,7 +86,7 @@ function instanceKey() {
  */
 export async function restRequest(request) {
 	const registered = transportsFor(instanceKey());
-	const transport = registered?.rest?.call ?? null;
+	const transport = registered?.call ?? null;
 	if (!transport) {
 		throw new TailscaleError(
 			"TRANSPORT_UNAVAILABLE",
@@ -97,11 +97,12 @@ export async function restRequest(request) {
 	try {
 		response = await transport(request.route, request);
 	} catch (cause) {
-		// The closure's own errors are typed (the scope refusal, the token
-		// exchange, the route and id-slot refusals) — rethrow them untouched.
-		// A ScopeError rebranded as REST_REQUEST_FAILED was the r3 review's S-B.
-		// The body read timing out and anything else is a network failure.
-		if (isTailscaleError(cause) || cause?.name === "ScopeError") throw cause;
+		// The closure's own errors are typed (the scope refusal — whose
+		// rebranding as REST_REQUEST_FAILED was the r3 review's S-B — the token
+		// exchange, the route and id-slot refusals) and all carry the library
+		// brand, so the brand check rethrows them untouched. Anything else is a
+		// network failure.
+		if (isTailscaleError(cause)) throw cause;
 		throw new ApiError("REST_REQUEST_FAILED", `${request.route}: the request to the API failed (network error or timeout)`, 0);
 	}
 	if (response?.dryRun === true) return response;

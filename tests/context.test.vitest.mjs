@@ -106,11 +106,11 @@ describe("the transport closures refuse anything outside their own rules (M1, r3
 		const fetch = mockFetch();
 		const transport = createLocalTransport({ fetch, socket: LOCAL_SOCKET, timeoutMs: 30000, userAgent: "@cldmv/lib-tailscale" });
 		for (const route of ["logout", "reset-auth", "shutdown", "start", "profiles/x", "../status"]) {
-			await expect(transport.localCall(route, {}), route).rejects.toMatchObject({ code: "LOCALAPI_PATH_REFUSED" });
+			await expect(transport.page(route, {}), route).rejects.toMatchObject({ code: "LOCALAPI_PATH_REFUSED" });
 		}
 		expect(fetch.calls, JSON.stringify(fetch.calls)).toHaveLength(0);
 		// The paths the leaves use still go through (any response resolves).
-		await transport.localCall("local.status", {});
+		await transport.page("local.status", {});
 		expect(fetch.calls).toHaveLength(1);
 		expect(fetch.calls[0].url).toBe(`http://${LOCAL_HOST}/localapi/v0/status?peers=false`);
 	});

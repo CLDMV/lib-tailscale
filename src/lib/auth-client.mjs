@@ -607,9 +607,11 @@ export function createRestTransport(auth) {
  * Builds the per-instance LocalAPI transport closure — the Unix-socket fetch
  * the consumer injected. The closure only sends to tailscaled's own LocalAPI
  * host, and only to the exact paths its route table carries — logout, reset
- * and every other lifecycle path are unreachable through it.
+ * and every other lifecycle path are unreachable through it. It rides the
+ * registry entry as `page` (the M-1 shape's second method: `call` serves the
+ * REST /api/v2 route table, `page` the LocalAPI /localapi/v0 route table).
  * @param {{ fetch: typeof fetch, socket: string|null, timeoutMs: number }} localApi
- * @returns {{ localCall: (route: string, args?: object) => Promise<Response|object> } | null}
+ * @returns {{ page: (route: string, args?: object) => Promise<Response|object> } | null}
  */
 export function createLocalTransport(localApi) {
 	if (!localApi) return null;
@@ -624,7 +626,7 @@ export function createLocalTransport(localApi) {
 		 * @returns {Promise<Response | { dryRun: true, method: string, path: string, body: unknown, headers: object }>}
 		 * @throws {LocalError} LOCALAPI_PATH_REFUSED on an unknown route name
 		 */
-		localCall: async (route, args = {}) => {
+		page: async (route, args = {}) => {
 			const name = String(route ?? "");
 			const plan = LOCAL_PLANS[name];
 			if (!plan) {

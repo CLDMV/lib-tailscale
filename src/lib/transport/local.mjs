@@ -99,8 +99,8 @@ export async function localRequest(request) {
 			"the LocalAPI leaves need localApi: { fetch, socket? } in createTailscale — the fetch must be a Unix-socket fetch bound to the tailscaled socket"
 		);
 	}
-	const localCall = transportsFor(instanceKey())?.local?.localCall ?? null;
-	if (!localCall) {
+	const page = transportsFor(instanceKey())?.page ?? null;
+	if (!page) {
 		throw new TailscaleError(
 			"TRANSPORT_UNAVAILABLE",
 			`${request.route}: the instance's LocalAPI transport is not registered (compose through createTailscale)`
@@ -108,7 +108,7 @@ export async function localRequest(request) {
 	}
 	let response;
 	try {
-		response = await localCall(request.route, request);
+		response = await page(request.route, request);
 	} catch (cause) {
 		// The closure's own errors are typed (the route refusal, the userinfo
 		// guard) — rethrow them untouched; everything else is a socket failure.
