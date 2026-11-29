@@ -63,16 +63,14 @@ export default async function set(policy, options = {}) {
 		return restRequest({
 			route: "policy.set",
 			body: policy,
-			contentType: typeof policy === "string" ? "application/hujson" : "application/json",
-			headers: ifMatch ? { "If-Match": JSON.stringify(ifMatch.replace(/^"|"$/g, "")) } : undefined,
+			ifMatch: ifMatch ?? undefined,
 			dryRun: true
 		});
 	}
 	const { json, headers } = await restRequest({
 		route: "policy.set",
 		body: policy,
-		contentType: typeof policy === "string" ? "application/hujson" : "application/json",
-		headers: ifMatch ? { "If-Match": JSON.stringify(ifMatch.replace(/^"|"$/g, "")) } : undefined
+		ifMatch: ifMatch ?? undefined
 	});
 	const etag = headers?.get?.("etag") ?? null;
 	return { policy: typeof json === "object" && json !== null ? json : null, etag: etag !== "" ? etag : null };
