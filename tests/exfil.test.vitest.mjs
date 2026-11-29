@@ -247,6 +247,45 @@ describe("the REST closure answers route-table leaf names only (MA-1 fix contrac
 	});
 });
 
+describe("S-A: the apiBase is validated at the factory", () => {
+	test("a plain-http apiBase is refused — the bearer token must not ride cleartext to a remote host", async () => {
+		await expect(createTailscale({ fetch: mockFetch(), apiBase: "http://api.tailscale.com", oauth: READ })).rejects.toMatchObject({
+			code: "CONFIG_API_BASE_INVALID"
+		});
+	});
+
+	test("an apiBase carrying userinfo is refused — the OAuth secret belongs to the exchange, never a URL", async () => {
+		await expect(
+			createTailscale({ fetch: mockFetch(), apiBase: "https://user:pass@api.tailscale.com", oauth: READ })
+		).rejects.toMatchObject({ code: "CONFIG_API_BASE_INVALID" });
+	});
+
+	test("a javascript: apiBase is refused", async () => {
+		await expect(createTailscale({ fetch: mockFetch(), apiBase: "javascript:alert(1)", oauth: READ })).rejects.toMatchObject({
+			code: "CONFIG_API_BASE_INVALID"
+		});
+	});
+
+	test("an ftp: apiBase is refused", async () => {
+		await expect(createTailscale({ fetch: mockFetch(), apiBase: "ftp://api.tailscale.com", oauth: READ })).rejects.toMatchObject({
+			code: "CONFIG_API_BASE_INVALID"
+		});
+	});
+
+	test("https is accepted, and http is accepted on a loopback host only", async () => {
+		const fetch = mockFetch();
+		const https = await createTailscale({ fetch, apiBase: "https://api.tailscale.com", oauth: READ });
+		const v4 = await createTailscale({ fetch, apiBase: "http://127.0.0.1:52001", oauth: READ });
+		const localhost = await createTailscale({ fetch, apiBase: "http://localhost:52001", oauth: READ });
+		const v6 = await createTailscale({ fetch, apiBase: "http://[::1]:52001", oauth: READ });
+		expect(https).toBeTruthy();
+		expect(v4).toBeTruthy();
+		expect(localhost).toBeTruthy();
+		expect(v6).toBeTruthy();
+		await Promise.all([https, v4, localhost, v6].map((instance) => instance.slothlet.shutdown()));
+	});
+});
+
 describe("S-B: a ScopeError from the transport closure is rethrown, not rebranded", () => {
 	test("a closure-thrown ScopeError surfaces as the ScopeError, not REST_REQUEST_FAILED", async () => {
 		const fetch = mockFetch();
