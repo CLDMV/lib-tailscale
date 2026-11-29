@@ -795,17 +795,23 @@ export function createLocalTransport(localApi) {
 			if (args?.dryRun === true) {
 				return { dryRun: true, method: plan.method, path: `${target.pathname}${target.search}`, body: args.body, headers };
 			}
-			// A shutdown that lands mid-dispatch — between the entry check and
-			// this send (a hostile toString in the query driving the terminal
-			// shutdown through the captured store handlers, say) — refuses here
-			// with the typed error, instead of dying on the now-null injected
-			// fetch (the r5 review's N-1; its IF8b).
+			// The body stringify is the last point caller code can run (a hostile
+			// toJSON, like a hostile toString in the query build) — it runs BEFORE
+			// the final closed check, so a shutdown it drove (through the captured
+			// store handlers, say) refuses here with the typed error. Nothing runs
+			// between this check and the send but native code — and the member
+			// read of the injected fetch must come after every caller-code point:
+			// in the old argument-position stringify the hostile toJSON ran after
+			// `localApi.fetch` had already been read, so the stale function was
+			// invoked after the shutdown nulled it and the request still went out
+			// (the unifi r7 H-class; the r5 review's N-1 covered the query build).
+			const payload = args?.body === undefined ? undefined : JSON.stringify(args.body);
 			if (closed) throw closedRefusal();
 			return withTimeout(
 				localApi.fetch(target.toString(), {
 					method: plan.method,
 					headers,
-					body: args?.body === undefined ? undefined : JSON.stringify(args.body),
+					body: payload,
 					signal: AbortSignal.timeout(localApi.timeoutMs)
 				}),
 				localApi.timeoutMs
