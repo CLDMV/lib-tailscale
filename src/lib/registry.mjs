@@ -54,13 +54,13 @@
  * module-scoped `WeakMap` that never touches globalThis (asserted by
  * tests/exfil.test.vitest.mjs).
  *
- * **The exported surface is two functions.** `bindInstance(entry)` creates
- * the key internally and returns `{ key, lifecycle }` — an outsider calling it
- * only ever gets a fresh key of their own, which no composed instance's
- * context carries, so their entry can never intercept a real one (a squat is
- * structurally impossible: there is no register-by-id to aim at a victim's
- * key). `transportsFor(key)` reads one entry back. There is deliberately NO
- * exported register, release, overwrite or id enumeration.
+ * **The exported surface is two functions.** `bindInstance(entry, teardown)`
+ * creates the key internally and returns `{ key, lifecycle, verify, release }`
+ * — an outsider calling it only ever gets a fresh key of their own, which no
+ * composed instance's context carries, so their entry can never intercept a
+ * real one (a squat is structurally impossible: there is no register-by-id to
+ * aim at a victim's key). `transportsFor(key)` reads one entry back. There is
+ * deliberately NO exported register, release, overwrite or id enumeration.
  *
  * **The lifecycle handlers are token-gated, and a non-restart shutdown is
  * terminal.** Slothlet copies its config shallowly into the context store, so
