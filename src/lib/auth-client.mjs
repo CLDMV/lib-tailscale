@@ -795,6 +795,12 @@ export function createLocalTransport(localApi) {
 			if (args?.dryRun === true) {
 				return { dryRun: true, method: plan.method, path: `${target.pathname}${target.search}`, body: args.body, headers };
 			}
+			// A shutdown that lands mid-dispatch — between the entry check and
+			// this send (a hostile toString in the query driving the terminal
+			// shutdown through the captured store handlers, say) — refuses here
+			// with the typed error, instead of dying on the now-null injected
+			// fetch (the r5 review's N-1; its IF8b).
+			if (closed) throw closedRefusal();
 			return withTimeout(
 				localApi.fetch(target.toString(), {
 					method: plan.method,
