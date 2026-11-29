@@ -17,7 +17,7 @@ import slothlet from "@cldmv/slothlet";
 import { fileURLToPath } from "node:url";
 import { validateConfig, buildContextSettings } from "./lib/config.mjs";
 import { createRestTransport, createLocalTransport } from "./lib/auth-client.mjs";
-import { lifecycleHandlers } from "#registry";
+import { bindInstance } from "#registry";
 
 /**
  * @fileoverview The library entry: `createTailscale` composes the library's
@@ -25,27 +25,39 @@ import { lifecycleHandlers } from "#registry";
  * returned object IS the library's slothlet api (`self.*` inside the leaves,
  * `api.slothlet.*` for management).
  *
- * The credential rule (r3 form): the OAuth clients' id and secret and the
+ * The credential rule (r4 form): the OAuth clients' id and secret and the
  * bearer-token cache live in transport closures this factory builds
- * (lib/auth-client.mjs), registered in the module-private per-instance
- * registry (lib/registry.mjs, reached through the package `#registry`
- * subpath) under slothlet's runtime `instanceID`. The composed context
- * carries NO transport, NO key, NO closure over a credential — nothing on it
- * identifies the transport, and nothing reachable from the returned api is
- * callable with auth (the r2 review's MA-1: the context used to carry an
- * instance symbol into a `globalThis[Symbol.for(...)]` registry, which made
- * the credentialed `rest()` one probe away from any api holder). The
- * registry map is a module-private `Map` that never touches globalThis; the
- * `#registry` subpath resolves through the package `imports` map query-free,
- * so the entry and every per-instance-loaded leaf share ONE copy of it; the
- * entry is removed when the instance shuts down, so the credentials never
- * outlive the instance they serve. `context.get()` hands back plain
- * non-secret data, and the closures answer route-table leaf names only —
- * even a leaked transport cannot name a URL, a method, a scope or an access
- * class (lib/auth-client.mjs). Nothing is read from the environment; nothing
- * is persisted. Each call composes a fresh instance with its own token
- * cache, so two `createTailscale` instances in one process never share
- * tokens or state (per-instance credential isolation).
+ * (lib/auth-client.mjs), bound in the module-private per-instance registry
+ * (lib/registry.mjs, reached through the package `#registry` subpath) under a
+ * per-instance context handle the factory places at `context.tailscale.handle`
+ * — a frozen nullary function, the one reference the factory and the leaves
+ * share (`===` itself across reload(), reload({keepInstanceID:true}) and
+ * restart(), because slothlet keeps the context by identity, and kept by
+ * reference through a run()/scope() envelope's context deep-clone, slothlet
+ * #408). The composed context carries NO transport and NO closure over a
+ * credential — nothing reachable from the returned api is callable with auth
+ * (the r2 review's MA-1: the context used to carry an instance symbol into a
+ * `globalThis[Symbol.for(...)]` registry, which made the credentialed
+ * `rest()` one probe away from any api holder). The registry map is a
+ * module-private `WeakMap` that never touches globalThis; the `#registry`
+ * subpath resolves through the package `imports` map query-free, so the
+ * entry and every per-instance-loaded leaf share ONE copy of it; the entry is
+ * released when the instance shuts down (and collected with the instance
+ * after it). The handle is deliberately NOT the runtime `instanceID`: a
+ * reload rebuilds it (`<id>_reload_<ts>`, appended to the previous id — the
+ * r3 review's M-1) and no lifecycle event carries the new id, so no id string
+ * is parsed anywhere. The entry's whole life is wired through slothlet's
+ * config-level `lifecycle` subscribers (`init` binds, `shutdown` releases),
+ * token-gated on slothlet's per-instance lifecycle token so the handlers
+ * slothlet's own context store exposes cannot mint a second key, revive a
+ * shut-down instance or release a live one (the r3 review's M-2).
+ * `context.get()` hands back plain non-secret data plus the handle, and the
+ * closures answer route-table leaf names only — even a leaked transport
+ * cannot name a URL, a method, a scope or an access class
+ * (lib/auth-client.mjs). Nothing is read from the environment; nothing is
+ * persisted. Each call composes a fresh instance with its own token cache,
+ * so two `createTailscale` instances in one process never share tokens or
+ * state (per-instance credential isolation).
  *
  * The OAuth token exchange lives inside the library (decided, plan §6.2): the
  * consumer hands in a client id and secret per client, the library exchanges,
@@ -129,12 +141,13 @@ export async function createTailscale(config = {}) {
 	if (writeOauth && typeof writeOauth.then === "function") writeOauth = await writeOauth;
 	validateConfig({ ...config, oauth, writeOauth });
 
-	// The secret state goes into the transport closures, registered in the
-	// module-private per-instance registry under slothlet's runtime instanceID;
-	// the context gets only the non-secret settings — no transport, no key.
+	// The secret state goes into the transport closures, bound in the
+	// module-private per-instance registry under the per-instance context
+	// handle; the context gets only the non-secret settings plus that handle —
+	// no transport, no closure over a credential.
 	const settings = buildContextSettings({ ...config, oauth, writeOauth });
 	// The closures are built before composition so the registry's config-level
-	// `init` subscriber can register them — the registered entry exposes ONLY
+	// `init` subscriber can bind them — the bound entry exposes ONLY
 	// `call(leafName, args)` (the REST route table) and `page(leafName, args)`
 	// (the LocalAPI route table); page is null without a localApi config.
 	const rest = createRestTransport({
@@ -156,21 +169,43 @@ export async function createTailscale(config = {}) {
 				}
 			: null
 	);
-	const transports = { call: rest.call, page: local ? local.page : null };
+	// The bound entry exposes ONLY the route-table dispatches (review M-1):
+	// `call(leafName, args)` answers the REST /api/v2 route table and
+	// `page(leafName, args)` the LocalAPI /localapi/v0 route table. Every
+	// operation is a route name behind the closures; nothing on the entry can
+	// send a request a leaf could not. Frozen, so a holder of the entry cannot
+	// re-point its dispatches.
+	const entry = Object.freeze({ call: rest.call, page: local ? local.page : null });
+	// bindInstance creates the per-instance key and the lifecycle wiring: the
+	// config-level `init` handler binds the entry under the key at the cold
+	// start (and at a restart's init), `shutdown` releases it — both pinned to
+	// slothlet's lifecycle token, both re-subscribed on every load, so the
+	// release wiring survives a reload (a runtime `lifecycle.on` belongs to the
+	// old emitter and is dropped by it). The key goes into the context: it is
+	// the one object the factory and the leaves share, and it is `===` itself
+	// across reload(), reload({keepInstanceID:true}) and restart(). The handle
+	// is a frozen nullary function — see src/lib/registry.mjs for why not a
+	// plain object (a run()/scope() envelope deep-clones the context).
+	const { key: instanceHandle, lifecycle } = bindInstance(entry);
 	const composed = await slothlet({
 		// A path string in node mode: the api/ folder next to this entry,
 		// resolved the same from src/ and from dist/.
 		base: fileURLToPath(new URL("./api/", import.meta.url)),
 		mode: "eager",
 		context: {
-			tailscale: settings
+			tailscale: {
+				...settings,
+				// The registry binding's per-instance handle (a frozen nullary
+				// function — see above for why not a frozen {}): the leaves look
+				// their transport entry up with it. No credential, no transport —
+				// an object holding it can reach the entry only through the
+				// route-table dispatches, which is what a leaf gets anyway.
+				handle: instanceHandle
+			}
 		},
 		// The registry entry's whole life is wired through the CONFIG-LEVEL
-		// lifecycle subscribers (not a runtime `lifecycle.on`, which a reload
-		// drops with the old emitter): `init` registers the transports under
-		// the new instance's id, `shutdown` releases them — after a shutdown
-		// the credentials are unreachable from anywhere in the process.
-		lifecycle: lifecycleHandlers(transports)
+		// lifecycle subscribers, not a runtime `lifecycle.on`.
+		lifecycle
 	});
 	return composed;
 }

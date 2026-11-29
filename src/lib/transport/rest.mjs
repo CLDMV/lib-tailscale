@@ -13,7 +13,7 @@
  *
  */
 
-import { context, self, instanceID } from "@cldmv/slothlet/runtime";
+import { context } from "@cldmv/slothlet/runtime";
 import { ApiError, PolicyConflictError, TailscaleError, isTailscaleError } from "../errors.mjs";
 import { transportsFor } from "#registry";
 import { withTimeout } from "../timeout.mjs";
@@ -27,15 +27,17 @@ import { withTimeout } from "../timeout.mjs";
  *
  * Every call names a ROUTE-TABLE LEAF — the per-instance transport closure
  * (src/lib/auth-client.mjs, reached through the module-private `#registry`)
- * decides the method, the path, the scope and the dry-run gate from its own
- * route table; nothing here can name a URL, a method, a scope or an access
- * class, and the registry is keyed by slothlet's runtime instanceID, which
- * the context does not carry (the r2 review's MA-1). The closure picks the
- * client by access class, asserts the scope before any request (the token
- * exchange included), exchanges or refreshes the bearer token, adds the
- * Authorization header, and builds the URL on the configured API base itself.
- * The credentials and the token cache live in that registered closure; this
- * module never sees one, and the composed context exposes neither.
+ * decides the method, the path, the scope, the headers and the dry-run gate
+ * from its own route table; nothing here can name a URL, a method, a scope or
+ * an access class. The registry is keyed on the per-instance context handle
+ * the factory places at `context.tailscale.handle` — `===` itself across
+ * reload(), reload({keepInstanceID:true}) and restart(), so no instance id is
+ * read or parsed anywhere (the r3 review's M-1). The closure picks the client
+ * by access class, asserts the scope before any request (the token exchange
+ * included), exchanges or refreshes the bearer token, adds the Authorization
+ * header, and builds the URL on the configured API base itself. The
+ * credentials and the token cache live in that bound closure; this module
+ * never sees one, and the composed context exposes neither.
  *
  * A `{ dryRun: true }` request is answered by the closure itself — the plan
  * is `{ dryRun: true, method, path, body, headers }`, exactly what would have
@@ -43,22 +45,19 @@ import { withTimeout } from "../timeout.mjs";
  */
 
 /**
- * The composed instance's runtime instanceID. `self.slothlet.instanceID` is
- * the plain string inside a leaf call; the runtime export is a Proxy that
- * stringifies to the same id (its toString trap answers the current context's
- * instanceID) and still resolves under a caller's `context.run(...)` envelope,
- * where `self` is unbound.
- * @returns {string}
+ * The composed instance's registry handle, read off the ambient context. A
+ * run()/scope() envelope deep-clones the context (slothlet #408) but keeps
+ * FUNCTIONS by reference, so the handle is `===` itself inside any envelope.
+ * Outside any slothlet context the ambient context is unresolvable — the
+ * same fail-closed answer as a missing binding.
+ * @returns {Function|object|undefined}
  */
-function instanceKey() {
+function instanceHandle() {
 	try {
-		const id = self.slothlet.instanceID;
-		if (typeof id === "string" && id !== "") return id;
+		return context.tailscale?.handle;
 	} catch {
-		/* self is in-call-only — fall through to the runtime export */
+		return undefined;
 	}
-	const id = instanceID;
-	return typeof id === "string" ? id : String(id);
 }
 
 /**
@@ -70,27 +69,28 @@ function instanceKey() {
  *   fields?: string,
  *   all?: boolean,
  *   body?: unknown,
- *   contentType?: string,
- *   headers?: Record<string,string>,
+ *   ifMatch?: string,
  *   dryRun?: boolean,
  * }} request `route` names the closure's route-table entry; everything else
- *   is route args. No URL, no method, no scope, no access class — the closure
- *   owns all four.
+ *   is route args. No URL, no method, no scope, no access class, no caller
+ *   header — the closure owns all of them (review S-1: the If-Match for the
+ *   policy write rides `ifMatch`, and the content type is fixed by the
+ *   body's type).
  * @returns {Promise<{ status: number, headers: Headers, json: any } | { dryRun: true, method: string, path: string, body: unknown, headers: object }>}
  * @throws {ScopeError} when the configured client(s) lack the route's scope
- * @throws {TailscaleError} TRANSPORT_UNAVAILABLE when the instance has no registered
+ * @throws {TailscaleError} TRANSPORT_UNAVAILABLE when the instance has no bound
  *   transport, ROUTE_REFUSED on an unknown route name
  * @throws {AuthError} when the token exchange fails
  * @throws {PolicyConflictError} on a 412 (ETag mismatch on a policy-file write)
  * @throws {ApiError} on any other non-2xx answer
  */
 export async function restRequest(request) {
-	const registered = transportsFor(instanceKey());
+	const registered = transportsFor(instanceHandle());
 	const transport = registered?.call ?? null;
 	if (!transport) {
 		throw new TailscaleError(
 			"TRANSPORT_UNAVAILABLE",
-			`${request.route}: the instance's REST transport is not registered (compose through createTailscale)`
+			`${request.route}: the instance's REST transport is not bound (compose through createTailscale)`
 		);
 	}
 	let response;

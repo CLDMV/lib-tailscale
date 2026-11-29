@@ -13,7 +13,7 @@
  *
  */
 
-import { context, self, instanceID } from "@cldmv/slothlet/runtime";
+import { context } from "@cldmv/slothlet/runtime";
 import { LocalError, TailscaleError, isTailscaleError } from "../errors.mjs";
 import { transportsFor } from "#registry";
 import { withTimeout } from "../timeout.mjs";
@@ -55,22 +55,22 @@ export { LOCALAPI_ALLOWED_PATHS, LOCAL_API_HOST } from "../localapi-paths.mjs";
  * `#registry`) owns the method, the path and the query — the lifecycle and
  * debug paths (logout, reset-auth, shutdown, ...) have no route-table entry
  * and are unreachable from the library, and a caller can never name a URL or
- * a method (the r2 review's MA-1, LocalAPI side).
+ * a method (the r2 review's MA-1, LocalAPI side). The registry is keyed on
+ * the per-instance context handle the factory places at
+ * `context.tailscale.handle` (see lib/transport/rest.mjs) — no instance id
+ * is read or parsed anywhere.
  */
 
 /**
- * The composed instance's runtime instanceID (see lib/transport/rest.mjs).
- * @returns {string}
+ * The composed instance's registry handle (see lib/transport/rest.mjs).
+ * @returns {Function|object|undefined}
  */
-function instanceKey() {
+function instanceHandle() {
 	try {
-		const id = self.slothlet.instanceID;
-		if (typeof id === "string" && id !== "") return id;
+		return context.tailscale?.handle;
 	} catch {
-		/* self is in-call-only — fall through to the runtime export */
+		return undefined;
 	}
-	const id = instanceID;
-	return typeof id === "string" ? id : String(id);
 }
 
 /**
@@ -99,11 +99,11 @@ export async function localRequest(request) {
 			"the LocalAPI leaves need localApi: { fetch, socket? } in createTailscale — the fetch must be a Unix-socket fetch bound to the tailscaled socket"
 		);
 	}
-	const page = transportsFor(instanceKey())?.page ?? null;
+	const page = transportsFor(instanceHandle())?.page ?? null;
 	if (!page) {
 		throw new TailscaleError(
 			"TRANSPORT_UNAVAILABLE",
-			`${request.route}: the instance's LocalAPI transport is not registered (compose through createTailscale)`
+			`${request.route}: the instance's LocalAPI transport is not bound (compose through createTailscale)`
 		);
 	}
 	let response;
