@@ -482,12 +482,21 @@ export function createRestTransport(auth) {
 			} catch {
 				throw new AuthError("AUTH_TOKEN_EXCHANGE_FAILED", "the OAuth token exchange request failed (network error or timeout)");
 			}
+			// The shutdown may have landed while the exchange was on the wire:
+			// the answer is refused here, before anything is parsed or stored
+			// (the lib-unifi r6 IF analogue — an exchange that resolves after
+			// close must not carry its token anywhere).
+			if (closed) throw closedRefusal();
 			let parsed;
 			try {
 				parsed = await withTimeout(response.json(), auth.timeoutMs);
 			} catch {
 				parsed = null;
 			}
+			// And again before the cache refill: no token an exchange returned
+			// after the shutdown stays in the cache. Nothing between this check
+			// and the assignments below awaits, so the pair is atomic.
+			if (closed) throw closedRefusal();
 			if (!response.ok || !parsed || typeof parsed.access_token !== "string") {
 				// The body's message field names server-side problems (invalid_client,
 				// scope mismatch); the error carries the status and a fixed phrase —
