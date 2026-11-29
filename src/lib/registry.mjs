@@ -170,9 +170,10 @@ const bindings = new WeakMap();
  *   composition); `release` is the factory's unconditional teardown for the
  *   fail-closed path
  * @throws {TypeError} from the handlers when a call does not carry the pinned
- *   lifecycle token, when the first `init` carries none at all, or when a
- *   call arrives after a terminal shutdown; from `verify` when the lifecycle
- *   was driven by more than the factory's one init
+ *   lifecycle token or when the first `init` carries none at all, and from
+ *   `init` when it arrives after a terminal shutdown (a later `shutdown`
+ *   returns quietly); from `verify` when the lifecycle was driven by more
+ *   than the factory's one init
  */
 export function bindInstance(entry, teardown = null) {
 	// The key is a frozen NULLARY FUNCTION, not a frozen `{}`: a run()/scope()
@@ -224,11 +225,13 @@ export function bindInstance(entry, teardown = null) {
 	};
 
 	const shutdown = (data, tokenArg) => {
-		if (terminated) {
-			throw new TypeError(
-				"shutdown refused: this instance was already terminally shut down — the lifecycle token no longer binds anything"
-			);
-		}
+		// Once the instance is terminated (a terminal shutdown, or the
+		// factory's fail-closed release) the token no longer binds anything and
+		// a later shutdown is a no-op — the race path's own best-effort
+		// `slothlet.shutdown()` included, which otherwise logs
+		// WARNING_LIFECYCLE_HANDLER_ERROR for a refusal that means nothing (the
+		// r5 review's N-2).
+		if (terminated) return;
 		if (token === null || tokenArg !== token) {
 			throw new TypeError("shutdown refused: the lifecycle token does not match this instance's pinned token");
 		}

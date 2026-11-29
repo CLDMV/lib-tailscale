@@ -760,6 +760,10 @@ describe("SIMULATED — a slothlet that re-inits a shut-down instance (the 4.0 s
 		// not the token branches.
 		expect(() => lifecycle.init({ instanceID: "evil-1" })).toThrow(/terminally shut down/);
 		expect(() => lifecycle.init({ instanceID: "evil-1" }, Symbol("wrong"))).toThrow(/terminally shut down/);
+		// And once terminated, a later shutdown returns quietly (r5 follow-up
+		// N-2): the token binds nothing, and the race path's own best-effort
+		// teardown must not log a handler error for it.
+		expect(() => lifecycle.shutdown({ instanceID: "slothlet_cold", restart: false }, token)).not.toThrow();
 		expect(transportsFor(key)).toBe(null);
 	});
 
