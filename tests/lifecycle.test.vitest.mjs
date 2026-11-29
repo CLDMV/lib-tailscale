@@ -556,8 +556,10 @@ describe("r5 — the token-gated lifecycle is closed over the credentials", () =
 	});
 
 	test("IF8 — a shutdown landing mid-dispatch on a LocalAPI call refuses with the typed error, not a raw TypeError", async () => {
-		// The review's IF8b: the hostile addr's toString drives the shutdown
-		// between page's entry check and the send — by the time the dispatch
+		// The review's IF8b: the hostile addr's toString drives the TERMINAL
+		// shutdown synchronously — through the captured store's own lifecycle
+		// handlers with the pinned token (the documented capture route) —
+		// between page's entry check and the send. By the time the dispatch
 		// reaches the send, the injected fetch is already null, and the call
 		// must refuse with the typed TRANSPORT_UNAVAILABLE instead of dying on
 		// the null fetch (review N-1: at 8bcf826 this was a raw TypeError).
@@ -576,15 +578,34 @@ describe("r5 — the token-gated lifecycle is closed over the credentials", () =
 		});
 		const entry = transportsFor(await handleOf(ts));
 		expect(entry, "the entry is bound while the instance is live").not.toBe(null);
-		const lfrom = lcalls.length;
-		const hostile = {
-			toString() {
-				void ts.slothlet.shutdown();
-				return "100.100.100.100";
+		const lc = storeOf(ts.slothlet.instanceID).config.lifecycle;
+		// The token capture route the r5 review proved: the store-holder mounts
+		// a toy api dir and the PUBLIC impl:created / impl:changed events carry
+		// the same token the config handlers get.
+		const toy = await mkdtemp(join(tmpdir(), "lt6-toy-"));
+		try {
+			await writeFile(join(toy, "ping.mjs"), "export function ping() { return 'pong'; }\n");
+			let tok = null;
+			for (const event of ["impl:created", "impl:changed"]) {
+				ts.slothlet.lifecycle.on(event, (data, token) => {
+					if (typeof token === "symbol") tok = token;
+				});
 			}
-		};
-		await expect(entry.page("local.whois", { addr: hostile })).rejects.toMatchObject({ code: "TRANSPORT_UNAVAILABLE" });
-		expect(lcalls.slice(lfrom), "nothing rode the local wire").toHaveLength(0);
+			await ts.slothlet.api.add(["lt6toy"], toy);
+			expect(typeof tok, "the lifecycle token is reachable from a public subscriber").toBe("symbol");
+			const lfrom = lcalls.length;
+			const hostile = {
+				toString() {
+					lc.shutdown({ instanceID: ts.slothlet.instanceID }, tok);
+					return "100.100.100.100";
+				}
+			};
+			await expect(entry.page("local.whois", { addr: hostile })).rejects.toMatchObject({ code: "TRANSPORT_UNAVAILABLE" });
+			expect(lcalls.slice(lfrom), "nothing rode the local wire").toHaveLength(0);
+			expect(transportsFor(await handleOf(ts)), "the mid-dispatch shutdown is terminal — the binding is gone").toBe(null);
+		} finally {
+			await rm(toy, { recursive: true, force: true });
+		}
 	});
 
 	test("M-2 — a stranger that drives the lifecycle before the factory's init poisons the compose, which fails closed", async () => {
@@ -712,6 +733,17 @@ describe("SIMULATED — a slothlet that re-inits a shut-down instance (the 4.0 s
 		// Cold start: the first genuine init pins the token and binds the entry.
 		lifecycle.init({ instanceID: "slothlet_cold", restart: false }, token);
 		expect(transportsFor(key)).toBe(standIn);
+		// A stranger's init and shutdown, while the instance is LIVE, are
+		// refused — no second key, no release, no interference. Each refusal is
+		// matched by its reason (r5 follow-up S-1): tokenless and wrong-token
+		// calls both hit the does-not-match branch, which is why they run here,
+		// before the terminal state where the terminal branch answers instead.
+		expect(() => lifecycle.init({ instanceID: "evil-1" })).toThrow(/does not match/);
+		expect(transportsFor(key)).toBe(standIn);
+		expect(() => lifecycle.init({ instanceID: "evil-1" }, Symbol("wrong"))).toThrow(/does not match/);
+		expect(transportsFor(key)).toBe(standIn);
+		expect(() => lifecycle.shutdown({ instanceID: "slothlet_cold" })).toThrow(/does not match/);
+		expect(transportsFor(key)).toBe(standIn);
 		// The 4.0 shutdown (restart: false) is TERMINAL inside the closure
 		// (r5 ruling (a)): the binding is released, and the 4.0 order's later
 		// init — the instance loading again with the very same token — is
@@ -723,17 +755,11 @@ describe("SIMULATED — a slothlet that re-inits a shut-down instance (the 4.0 s
 		expect(() => lifecycle.init({ instanceID: "slothlet_cold_reload_1796000000000_k3x9q", restart: false }, token)).toThrow(
 			/refused until a fresh compose/
 		);
-		expect(transportsFor(key)).toBe(null);
-		// A stranger's init (no token, or any token but the pinned one) is
-		// refused all the same — no second key, no revive, no interference.
-		// Each refusal is matched by its reason (r5 follow-up S-1): the pinned
-		// token here means a tokenless call hits the does-not-match branch.
-		expect(() => lifecycle.init({ instanceID: "evil-1" })).toThrow(/does not match/);
-		expect(transportsFor(key)).toBe(null);
-		expect(() => lifecycle.init({ instanceID: "evil-1" }, Symbol("wrong"))).toThrow(/does not match/);
-		expect(transportsFor(key)).toBe(null);
-		// A stranger's shutdown is refused too — same does-not-match branch.
-		expect(() => lifecycle.shutdown({ instanceID: "slothlet_cold" })).toThrow(/does not match/);
+		// After the terminal state every init refusal names it (r5 follow-up
+		// S-1): a tokenless or wrong-token init hits the same terminal branch,
+		// not the token branches.
+		expect(() => lifecycle.init({ instanceID: "evil-1" })).toThrow(/terminally shut down/);
+		expect(() => lifecycle.init({ instanceID: "evil-1" }, Symbol("wrong"))).toThrow(/terminally shut down/);
 		expect(transportsFor(key)).toBe(null);
 	});
 
