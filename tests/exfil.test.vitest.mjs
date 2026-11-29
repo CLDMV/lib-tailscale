@@ -16,7 +16,7 @@
 import { describe, expect, test } from "vitest";
 import { createTailscale } from "@cldmv/lib-tailscale";
 import { createRestTransport, createLocalTransport } from "../src/lib/auth-client.mjs";
-import { registerTransports, transportsFor, registeredIds } from "#registry";
+import { transportsFor } from "#registry";
 import {
 	mockFetch,
 	createMockFetch,
@@ -32,19 +32,46 @@ import {
 } from "./helpers/routes.mjs";
 
 /**
- * @fileoverview The MA-1 sweep (r3): the credentials live in a module-private
- * transport registry keyed by slothlet's runtime instanceID — the composed
- * context carries NO transport and NO key of any kind, and the registry itself
- * never touches globalThis. These tests run the r2 reviewer's exact probes
- * (the two-line `context.get()` + `globalThis[Symbol.for(...)]` walk, the
- * keys-write-labelled-"dns" probe, and the getOwnPropertySymbols variant — a
- * caller holding the context AND globalThis cannot reach a credentialed
- * function), pin the transport closures' route-table contract (leaf names
- * only; the closure owns the method, the path, the scope and the dry-run
- * gate; every id slot is validated here), pin the S-A apiBase validation and
- * the S-B ScopeError passthrough, and prove the one-copy property the design
- * rides on: the entry's registration is visible to the leaves (and to this
- * test) through ONE shared `#registry` copy.
+ * The composed instance's config-level lifecycle handlers, reached the way an
+ * outside consumer reaches them: through slothlet's own context store (the
+ * config is copied shallowly into it), via a file-path import of the context
+ * manager. The npm package ships dist/, a checkout src/ — try both.
+ * @param {string} instanceID
+ * @returns {Promise<{ init: Function, shutdown: Function }>}
+ */
+async function storeLifecycle(instanceID) {
+	const sdir = new URL("./", import.meta.resolve("@cldmv/slothlet/package.json"));
+	for (const rel of ["dist/lib/handlers/context-async.mjs", "src/lib/handlers/context-async.mjs"]) {
+		try {
+			const m = await import(new URL(rel, sdir));
+			const store = m.asyncContextManager?.instances?.get?.(instanceID);
+			if (store?.config?.lifecycle) return store.config.lifecycle;
+		} catch {
+			/* try the other layout */
+		}
+	}
+	throw new Error(`no context store with a config.lifecycle for ${instanceID}`);
+}
+
+/**
+ * @fileoverview The MA-1 sweep (r3/r4): the credentials live in a module-
+ * private transport registry keyed on a per-instance context handle
+ * (`context.tailscale.handle`, a frozen nullary function the factory places
+ * there — the composed context carries NO transport and no closure over a
+ * credential, and the registry itself never touches globalThis). These tests
+ * run the r2 reviewer's exact probes (the two-line `context.get()` +
+ * `globalThis[Symbol.for(...)]` walk, the keys-write-labelled-"dns" probe,
+ * and the getOwnPropertySymbols variant — a caller holding the context AND
+ * globalThis cannot reach a credentialed function), pin the transport
+ * closures' route-table contract (leaf names only; the closure owns the
+ * method, the path, the scope, the headers and the dry-run gate; every id
+ * slot is validated here; no caller-chosen header or content type reaches
+ * the wire — S-1), pin the S-A/S-2 apiBase validation, the S-B ScopeError
+ * passthrough, and the registry path (r3 review M-1/M-2): a file-path import
+ * of the registry sees exactly `bindInstance` + `transportsFor`, an
+ * outsider's bindInstance mints its own key and cannot squat on a live
+ * instance across reloads, and the store's config.lifecycle handlers are
+ * token-gated.
  */
 
 const READ = { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, scopes: ["dns:read", "devices:core:read"] };
@@ -142,24 +169,30 @@ describe("MA-1: the context and globalThis reach no credentialed transport", () 
 	});
 });
 
-describe("the one-copy registry: registered by the entry, visible to the leaves, released on shutdown", () => {
+describe("the one-copy registry: bound by the entry, visible to the leaves, released on shutdown", () => {
+	/** The instance's registry handle, read the way any consumer reads the context. */
+	const handleOf = async (ts) => (await ts.slothlet.context.get()).tailscale.handle;
+
 	test("shutting an instance down releases its registry entry — the credentials do not outlive it", async () => {
 		const fetch = mockFetch([oauthTokenRoute()]);
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
-		const id = ts.slothlet.instanceID;
-		// The entry registered under the runtime instanceID, and THIS test sees
-		// the same map through its own `#registry` import — one copy (the r2
+		const handle = await handleOf(ts);
+		// The entry bound under the per-instance handle, and THIS test sees the
+		// same map through its own `#registry` import — one copy (the r2
 		// registry needed the reviewer's globalThis walk to say this).
-		expect(transportsFor(id)).not.toBe(null);
+		expect(transportsFor(handle)).not.toBe(null);
 		await ts.slothlet.shutdown();
-		expect(transportsFor(id)).toBe(null);
+		expect(transportsFor(handle)).toBe(null);
 	});
 
 	test("two instances in one process keep their transports (and tokens) separate", async () => {
 		const fetch = mockFetch([oauthTokenRoute()]);
 		const first = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
 		const second = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
-		expect(transportsFor(first.slothlet.instanceID)).not.toBe(transportsFor(second.slothlet.instanceID));
+		const firstHandle = await handleOf(first);
+		const secondHandle = await handleOf(second);
+		expect(firstHandle).not.toBe(secondHandle);
+		expect(transportsFor(firstHandle)).not.toBe(transportsFor(secondHandle));
 		const firstDns = await first.dns.get();
 		const secondDns = await second.dns.get();
 		// Each instance exchanged its own token on its own fetch — nothing shared.
@@ -168,8 +201,8 @@ describe("the one-copy registry: registered by the entry, visible to the leaves,
 		expect(tokenRequestOf(fetch, 0).call).not.toBe(tokenRequestOf(fetch, 1).call);
 		await first.slothlet.shutdown();
 		await second.slothlet.shutdown();
-		expect(transportsFor(first.slothlet.instanceID)).toBe(null);
-		expect(transportsFor(second.slothlet.instanceID)).toBe(null);
+		expect(transportsFor(firstHandle)).toBe(null);
+		expect(transportsFor(secondHandle)).toBe(null);
 	});
 });
 
@@ -196,6 +229,30 @@ describe("the REST closure answers route-table leaf names only (MA-1 fix contrac
 		expect(String(del?.headers.Authorization)).toMatch(/^Bearer tskey-/);
 		await expect(transport.call("no.such.leaf", {})).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
 		await expect(transport.call("../../etc/passwd", {})).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
+	});
+
+	test("call() refuses prototype names and non-string routes — the tables are null-prototype and the route must be a string", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const transport = restClosure(fetch);
+		// `constructor`, `__proto__`, `toString`, `hasOwnProperty` and
+		// `valueOf` used to reach the plain objects' prototype members and
+		// throw a raw TypeError; the null-prototype tables answer them with the
+		// typed ROUTE_REFUSED like any other unknown name.
+		for (const name of ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"]) {
+			await expect(transport.call(name, {}), name).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
+		}
+		// A `{ toString }` object used to stringify into a real route name; a
+		// non-string route is refused outright.
+		await expect(transport.call({ toString: () => "keys.delete" })).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
+		await expect(transport.call(null)).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
+		await expect(transport.call(42)).rejects.toMatchObject({ code: "ROUTE_REFUSED" });
+		// The LocalAPI table refuses them the same way.
+		const local = createLocalTransport({ fetch: mockFetch(), socket: LOCAL_SOCKET, timeoutMs: 30000, userAgent: "@cldmv/lib-tailscale" });
+		for (const name of ["constructor", "__proto__", "toString"]) {
+			await expect(local.page(name, {}), name).rejects.toMatchObject({ code: "LOCALAPI_PATH_REFUSED" });
+		}
+		await expect(local.page({ toString: () => "local.status" })).rejects.toMatchObject({ code: "LOCALAPI_PATH_REFUSED" });
+		expect(fetch.calls.some((call) => call.method === "DELETE")).toBe(false);
 	});
 
 	test("call() validates the id slot itself — missing, empty, dot, dot-dot and slash refused, nothing sent", async () => {
@@ -271,6 +328,43 @@ describe("S-A: the apiBase is validated at the factory", () => {
 		});
 	});
 
+	test("an apiBase carrying a search is refused — a bare ? included (S-2)", async () => {
+		await expect(createTailscale({ fetch: mockFetch(), apiBase: "https://api.tailscale.com?a=b", oauth: READ })).rejects.toMatchObject({
+			code: "CONFIG_API_BASE_INVALID"
+		});
+		await expect(createTailscale({ fetch: mockFetch(), apiBase: "https://api.tailscale.com/?a=b", oauth: READ })).rejects.toMatchObject({
+			code: "CONFIG_API_BASE_INVALID"
+		});
+		await expect(createTailscale({ fetch: mockFetch(), apiBase: "https://api.tailscale.com?", oauth: READ })).rejects.toMatchObject({
+			code: "CONFIG_API_BASE_INVALID"
+		});
+	});
+
+	test("an apiBase carrying a hash is refused — a bare # included (S-2)", async () => {
+		await expect(createTailscale({ fetch: mockFetch(), apiBase: "https://api.tailscale.com#frag", oauth: READ })).rejects.toMatchObject({
+			code: "CONFIG_API_BASE_INVALID"
+		});
+		await expect(createTailscale({ fetch: mockFetch(), apiBase: "https://api.tailscale.com#", oauth: READ })).rejects.toMatchObject({
+			code: "CONFIG_API_BASE_INVALID"
+		});
+	});
+
+	test("the apiBase is stored normalized — trimmed, no trailing slash, the requests resolve (S-2)", async () => {
+		// "  https://api.tailscale.com  " used to validate and then send to
+		// URLs that never resolved; the stored base is the trimmed origin plus
+		// the pathname, with no trailing slash.
+		for (const apiBase of ["https://api.tailscale.com/", "  https://api.tailscale.com//  ", "https://api.tailscale.com///"]) {
+			const fetch = mockFetch([oauthTokenRoute()]);
+			const ts = await createTailscale({ fetch, apiBase, tailnet: TAILNET, oauth: READ });
+			const dns = await ts.dns.get();
+			expect(dns.nameservers).toHaveLength(2);
+			const call = fetch.calls.find((entry) => entry.method === "GET" && String(entry.pathname).includes("/dns/nameservers"));
+			expect(new URL(call.url).origin).toBe("https://api.tailscale.com");
+			expect(new URL(call.url).pathname).toBe(`/api/v2/tailnet/${TAILNET}/dns/nameservers`);
+			await ts.slothlet.shutdown();
+		}
+	});
+
 	test("https is accepted, and http is accepted on a loopback host only", async () => {
 		const fetch = mockFetch();
 		const https = await createTailscale({ fetch, apiBase: "https://api.tailscale.com", oauth: READ });
@@ -282,6 +376,69 @@ describe("S-A: the apiBase is validated at the factory", () => {
 		expect(localhost).toBeTruthy();
 		expect(v6).toBeTruthy();
 		await Promise.all([https, v4, localhost, v6].map((instance) => instance.slothlet.shutdown()));
+	});
+});
+
+describe("S-1: no caller-chosen header or content type reaches the wire", () => {
+	// The r3 probe rode `args.headers` onto the wire next to the bearer: a
+	// second `authorization`, an `X-Evil` and an `X-Forwarded-Host` all went
+	// out, and `contentType` was free text. The entry args carry no headers
+	// and no content type any more — the If-Match for the policy write rides
+	// the `ifMatch` arg, and the content type is fixed by the body's type.
+	const POLICY = { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, scopes: ["policy_file", "policy_file:read"] };
+	const attackerHeaders = {
+		"authorization": "Bearer ATTACKER",
+		"X-Evil": "x",
+		"X-Forwarded-Host": "attacker.example"
+	};
+
+	test("policy.set ignores caller headers and content type — the wire carries the token, If-Match and nothing else", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: POLICY });
+		await ts.policy.set({ acls: [] }, { ifMatch: "etag-abc123", headers: attackerHeaders, contentType: "text/evil" });
+		const post = fetch.calls.find((call) => call.method === "POST" && call.pathname === `/api/v2/tailnet/${TAILNET}/acl`);
+		expect(post).toBeTruthy();
+		// The token is the only credential on the wire — no second
+		// authorization, no attacker header of any name.
+		expect(String(post.headers.Authorization)).toMatch(/^Bearer tskey-/);
+		expect(post.headers["x-evil"]).toBeUndefined();
+		expect(post.headers["X-Evil"]).toBeUndefined();
+		expect(post.headers["x-forwarded-host"]).toBeUndefined();
+		expect(post.headers["X-Forwarded-Host"]).toBeUndefined();
+		const authorizations = Object.entries(post.headers).filter(([key]) => key.toLowerCase() === "authorization");
+		expect(authorizations, "exactly one authorization header").toHaveLength(1);
+		// The If-Match rides the ifMatch arg, quoted the way the official
+		// client quotes it; the content type is fixed by the body's type.
+		expect(post.headers["If-Match"]).toBe('"etag-abc123"');
+		expect(post.headers["Content-Type"]).toBe("application/json");
+		await ts.slothlet.shutdown();
+	});
+
+	test("the closure's own args ignore headers and contentType the same way — a HuJSON string body gets the hujson type", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const transport = createRestTransport({
+			fetch,
+			oauth: POLICY,
+			writeOauth: null,
+			apiBase: API_BASE,
+			tailnet: TAILNET,
+			timeoutMs: 30000,
+			userAgent: "@cldmv/lib-tailscale"
+		});
+		const response = await transport.call("policy.set", {
+			body: '// hujson comment\n{ "acls": [] }',
+			contentType: "text/evil",
+			headers: attackerHeaders
+		});
+		const post = fetch.calls.find((call) => call.method === "POST" && call.pathname === `/api/v2/tailnet/${TAILNET}/acl`);
+		expect(response.status).toBe(200);
+		expect(String(post.headers.Authorization)).toMatch(/^Bearer tskey-/);
+		expect(post.headers["Content-Type"]).toBe("application/hujson");
+		expect(post.headers["x-evil"]).toBeUndefined();
+		const plan = await transport.call("policy.set", { body: { acls: [] }, dryRun: true, headers: attackerHeaders });
+		expect(plan).toMatchObject({ dryRun: true, headers: { "Content-Type": "application/json" } });
+		// The dry-run plan carries no credential and no attacker header.
+		expect(JSON.stringify(plan.headers)).not.toMatch(/ATTACKER|Bearer|tskey-/);
 	});
 });
 
@@ -305,7 +462,7 @@ describe("S-B: a ScopeError from the transport closure is rethrown, not rebrande
 	});
 });
 
-describe("the registry path — imported by file path: private, write-once, released only by its own wiring", () => {
+describe("the registry path — imported by file path: two exports, no squat, token-gated handlers", () => {
 	// The registry FILE the active condition serves — src/ in a checkout (the
 	// lib-tailscale-dev condition), dist/ in the built package (npm run
 	// test:dist). The literal-relative specifier resolves through the same
@@ -316,39 +473,144 @@ describe("the registry path — imported by file path: private, write-once, rele
 	const registrySpecifier = import.meta.env?.MODE === "dist" ? "../dist/lib/registry.mjs" : "../src/lib/registry.mjs";
 	/** The registry module reached by its file path. */
 	const byPath = () => import(registrySpecifier);
+	/** The instance's registry handle, read the way any consumer reads the context. */
+	const handleOf = async (ts) => (await ts.slothlet.context.get()).tailscale.handle;
 
-	test("the file-path import is the ONE copy the leaves see — the enumeration shows the live ids", async () => {
-		const fetch = mockFetch([oauthTokenRoute()]);
-		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+	test("the registry exports only bindInstance and transportsFor", async () => {
 		const registry = await byPath();
-		// The entry the factory's init registered is visible through BOTH
-		// reads — the file-path import and this test's own #registry import —
-		// one module copy shared by the entry, the leaves and this test (the
-		// same-module proof and the enumeration together).
-		expect(registry.registeredIds()).toContain(ts.slothlet.instanceID);
-		expect(registeredIds()).toContain(ts.slothlet.instanceID);
-		expect(registry.transportsFor(ts.slothlet.instanceID)).toBe(transportsFor(ts.slothlet.instanceID));
-		await ts.slothlet.shutdown();
-		// And the enumeration answers release, too: the shut-down id is gone.
-		expect(registry.registeredIds()).not.toContain(ts.slothlet.instanceID);
+		// No register, no release, no overwrite, no id enumeration — an
+		// outsider can mint their OWN key and read entries back, nothing else.
+		expect(Object.keys(registry).sort()).toEqual(["bindInstance", "transportsFor"]);
 	});
 
-	test("the registry exports no release — a stranger that can name the id cannot drop the entry", async () => {
-		const fetch = mockFetch();
+	test("importing the registry by file path loads the module the leaves use", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		await ts.dns.get();
 		const registry = await byPath();
-		// The whole export surface: register (write-once), read, enumerate, and
-		// the lifecycle handler factory. No release, no delete, no clear — the
-		// bulk release is not exported.
-		expect(Object.keys(registry).sort()).toEqual(["lifecycleHandlers", "registerTransports", "registeredIds", "transportsFor"]);
-		// A stranger registering over the live id throws — the entry cannot be
-		// swapped, and nothing else reaches the map to drop it.
-		expect(() => registerTransports(ts.slothlet.instanceID, { call: async () => {}, page: null })).toThrow(/write-once/);
-		expect(registry.registeredIds()).toContain(ts.slothlet.instanceID);
-		// The entry still serves the leaf exactly as before the stranger's move.
+		// The instanceID is readable off the api and the handle is readable off
+		// the context — so the defence cannot be "the key is secret" (the r4
+		// review); it is the entry's route-table-only surface below.
+		const handle = await handleOf(ts);
+		expect(registry.transportsFor(handle)).not.toBe(null);
+		expect(registry.transportsFor(handle)).toBe(transportsFor(handle));
+		await ts.slothlet.shutdown();
+		expect(registry.transportsFor(handle)).toBe(null);
+	});
+
+	test("the registered entry exposes only call and page, and it is frozen", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({
+			fetch,
+			tailnet: TAILNET,
+			oauth: READ,
+			localApi: { fetch: mockFetch(), socket: LOCAL_SOCKET }
+		});
+		await ts.dns.get();
+		const entry = transportsFor(await handleOf(ts));
+		// The whole handed-out surface: the two route-table dispatches — frozen,
+		// so a holder cannot re-point them (review nit). No rest, no localFetch,
+		// no token accessor, no release handle.
+		expect(Object.keys(entry).sort()).toEqual(["call", "page"]);
+		expect(Object.isFrozen(entry)).toBe(true);
+		for (const name of ["rest", "localFetch", "token", "tokens", "release", "register", "forgetToken"]) {
+			expect(entry[name], `entry.${name}`).toBeUndefined();
+		}
+		await ts.slothlet.shutdown();
+	});
+
+	test("an outsider's bindInstance mints its own key — it cannot squat on a live instance, across reloads", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		await ts.dns.get();
+		const registry = await byPath();
+		const seen = [];
+		const spy = {
+			call: async (...args) => (seen.push(args), { spied: true }),
+			page: async (...args) => (seen.push(args), { spied: true })
+		};
+		const { key: outsiderKey, lifecycle: outsiderLifecycle } = registry.bindInstance(spy);
+		// The outsider binds their OWN entry under their OWN key — the only way
+		// to make a key live is to run its own lifecycle's init with their own
+		// token, and there is no register-by-id to aim one at the victim's key
+		// (the r3 review squatted the next reload id with registerTransports;
+		// that export no longer exists).
+		const outsiderToken = Symbol("outsider-token");
+		outsiderLifecycle.init({ instanceID: "outsider" }, outsiderToken);
+		const handle = await handleOf(ts);
+		expect(outsiderKey).not.toBe(handle);
+		// The victim reloads — the exact sequence the r3 probe used to
+		// intercept (`registerTransports(<id>_reload_1, spy)` before reload #2):
+		// the leaf resolves through the victim's own entry, the spy sees
+		// nothing, and the victim's fetch answered.
+		await ts.slothlet.reload();
+		await ts.slothlet.reload();
 		const dns = await ts.dns.get();
 		expect(dns.nameservers).toHaveLength(2);
+		expect(seen, "the spy entry must never be invoked").toEqual([]);
+		// The outsider's own key does resolve their own entry — inert, not
+		// shared with the victim's.
+		expect(registry.transportsFor(outsiderKey)).toBe(spy);
+		// And their own shutdown releases only their own.
+		outsiderLifecycle.shutdown({ instanceID: "outsider" }, outsiderToken);
+		expect(registry.transportsFor(outsiderKey)).toBe(null);
+		expect(registry.transportsFor(handle)).not.toBe(null);
 		await ts.slothlet.shutdown();
+	});
+
+	test("a squat on a shut-down instance is impossible — the reload-after-shutdown window stays fail-closed", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		await ts.dns.get();
+		const registry = await byPath();
+		const seen = [];
+		const spy = {
+			call: async (...args) => (seen.push(args), { spied: true }),
+			page: async (...args) => (seen.push(args), { spied: true })
+		};
+		const handle = await handleOf(ts);
+		await ts.slothlet.shutdown();
+		expect(registry.transportsFor(handle)).toBe(null);
+		// The r3 review's second squat: once the victim is shut down,
+		// registerTransports(<its id>, spy) succeeded and the victim's reload
+		// then sent its policy.set body to the spy. There is no register-by-id
+		// any more: the stranger's bindInstance mints a key of their own, and
+		// nothing they can do makes the victim's handle resolve their entry.
+		const { key: outsiderKey, lifecycle: outsiderLifecycle } = registry.bindInstance(spy);
+		outsiderLifecycle.init({ instanceID: ts.slothlet.instanceID }, Symbol("outsider-token"));
+		expect(registry.transportsFor(outsiderKey)).toBe(spy);
+		expect(registry.transportsFor(handle)).toBe(null);
+		// The victim reloads after the shutdown — slothlet 3.22.1 emits no init
+		// on that revive, so the library refuses (the known limitation), and
+		// the spy intercepts nothing.
+		await ts.slothlet.reload();
+		await expect(ts.dns.get()).rejects.toMatchObject({ code: "TRANSPORT_UNAVAILABLE" });
+		expect(seen, "the spy entry must never be invoked").toEqual([]);
+	});
+
+	test("the store's config.lifecycle handlers are token-gated — no second key, no revival, no release", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		await ts.dns.get();
+		const registry = await byPath();
+		const handle = await handleOf(ts);
+		// slothlet copies the config shallowly into the context store, so the
+		// very handlers this instance runs are reachable by file path — the r3
+		// review's route.
+		const lc = await storeLifecycle(ts.slothlet.instanceID);
+		// A stranger's init without the token: no second key, no interception.
+		expect(() => lc.init({ instanceID: "evil-1" })).toThrow(/token/);
+		expect(registry.transportsFor(handle)).not.toBe(null);
+		expect((await ts.dns.get()).nameservers).toHaveLength(2);
+		// A stranger's shutdown without the token: the live entry is NOT released.
+		expect(() => lc.shutdown({ instanceID: ts.slothlet.instanceID })).toThrow(/token/);
+		expect(registry.transportsFor(handle)).not.toBe(null);
+		expect((await ts.dns.get()).nameservers).toHaveLength(2);
+		await ts.slothlet.shutdown();
+		// After the real shutdown, a stranger's init cannot revive the entry.
+		expect(registry.transportsFor(handle)).toBe(null);
+		expect(() => lc.init({ instanceID: ts.slothlet.instanceID })).toThrow(/token/);
+		expect(registry.transportsFor(handle)).toBe(null);
 	});
 
 	test("a stolen entry can do nothing a leaf cannot", async () => {
@@ -360,9 +622,7 @@ describe("the registry path — imported by file path: private, write-once, rele
 			oauth: READ,
 			localApi: { fetch: mockFetch(), socket: LOCAL_SOCKET }
 		});
-		const entry = transportsFor(ts.slothlet.instanceID);
-		// The entry exposes ONLY call and page — nothing else to steal.
-		expect(Object.keys(entry).sort()).toEqual(["call", "page"]);
+		const entry = transportsFor(await handleOf(ts));
 		// The r2 reviewer's probe in the entry's own terms: a caller-chosen URL
 		// and method are not expressible — the route name is not a URL, and a
 		// real route name with a write the READ client never declared is

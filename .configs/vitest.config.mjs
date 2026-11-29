@@ -42,6 +42,9 @@ const base = {
 		server: { deps: { inline: [/@cldmv\/slothlet/] } },
 		testTimeout: 30000,
 		hookTimeout: 30000,
+		// The lifecycle tests' collectability assertions run a real collection
+		// after a shutdown — the workers need --expose-gc for that.
+		execArgv: ["--expose-gc"],
 		// "dot" keeps CI logs to one character per test file instead of a full
 		// "RUN vX.Y.Z" + per-file pass/fail block for every file. The final
 		// "Test Files X passed" / "Tests Y passed" summary is unaffected.

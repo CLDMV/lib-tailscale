@@ -26,9 +26,11 @@ const LOCAL_HOST = "local-tailscaled.sock";
 /**
  * Walks a composed context value and collects every callable it can reach —
  * own string keys, symbol keys, and nested objects/arrays, at every depth.
- * Anything callable in here is something an api holder can invoke.
+ * Anything callable in here is something an api holder can invoke. `skip`
+ * names the keys the walk does not descend into (the registry binding's
+ * handle — pinned separately by the tests below).
  */
-function callables(value, seen = new Set(), found = [], path = "") {
+function callables(value, seen = new Set(), found = [], path = "", skip = () => false) {
 	if (value === null || typeof value !== "object") {
 		if (typeof value === "function") found.push(path || "(root)");
 		return found;
@@ -36,19 +38,37 @@ function callables(value, seen = new Set(), found = [], path = "") {
 	if (seen.has(value)) return found;
 	seen.add(value);
 	for (const key of Reflect.ownKeys(value)) {
+		if (skip(key)) continue;
 		let child;
 		try {
 			child = value[key];
 		} catch {
 			continue;
 		}
-		callables(child, seen, found, `${path}.${String(key)}`);
+		callables(child, seen, found, `${path}.${String(key)}`, skip);
 	}
 	return found;
 }
 
 describe("the composed context exposes no authenticated transport (M1)", () => {
-	test("nothing reachable from context.get() is callable — no rest, no localFetch, nothing", async () => {
+	/**
+	 * The registry binding's per-instance handle is the context's one function
+	 * — a frozen NULLARY function the factory places at
+	 * `context.tailscale.handle` (slothlet keeps context functions by
+	 * reference through run()/scope() envelopes, #408, so the binding
+	 * survives them). It takes and returns nothing and owns nothing — it is a
+	 * key, not a transport. Everything else reachable from the context must
+	 * still be non-callable.
+	 */
+	const pinHandle = (settings) => {
+		expect(typeof settings.handle).toBe("function");
+		expect(Object.isFrozen(settings.handle)).toBe(true);
+		expect(settings.handle.length).toBe(0);
+		expect(Object.keys(settings.handle)).toEqual([]);
+		expect(settings.handle()).toBeUndefined();
+	};
+
+	test("nothing reachable from context.get() is callable — no rest, no localFetch, nothing but the handle", async () => {
 		const fetch = mockFetch();
 		const localFetch = mockFetch();
 		const ts = await createTailscale({
@@ -59,16 +79,18 @@ describe("the composed context exposes no authenticated transport (M1)", () => {
 			localApi: { fetch: localFetch, socket: LOCAL_SOCKET }
 		});
 		const contextValue = await ts.slothlet.context.get();
-		const found = callables(contextValue);
+		pinHandle(contextValue.tailscale);
+		const found = callables(contextValue, new Set(), [], "", (key) => key === "handle");
 		expect(found, `callable surfaces in the context: ${found.join(", ")}`).toEqual([]);
 		await ts.slothlet.shutdown();
 	});
 
-	test("a read-only instance's context cannot drive a write either (nothing callable at all)", async () => {
+	test("a read-only instance's context cannot drive a write either (nothing callable but the handle)", async () => {
 		const fetch = mockFetch();
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
 		const contextValue = await ts.slothlet.context.get();
-		expect(callables(contextValue)).toEqual([]);
+		pinHandle(contextValue.tailscale);
+		expect(callables(contextValue, new Set(), [], "", (key) => key === "handle")).toEqual([]);
 		await ts.slothlet.shutdown();
 	});
 });

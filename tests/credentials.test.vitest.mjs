@@ -89,18 +89,35 @@ describe("nothing the returned api exposes reads a credential back (M2)", () => 
 				localApi: { fetch: mockFetch(), socket: "/var/run/tailscale/tailscaled.socket" }
 			});
 			const contextValue = await ts.slothlet.context.get();
-			// JSON.stringify: plain data only — and there is no instance key at
-			// all any more (r3: the registry is keyed by the runtime instanceID,
-			// which the context does not carry).
+			// The context's one function is the registry binding's handle — a
+			// frozen NULLARY function at context.tailscale.handle (slothlet
+			// keeps context functions by reference through run()/scope()
+			// envelopes, #408). It takes and returns nothing and owns nothing —
+			// it is a key, not a transport — and it is pinned below; everything
+			// else in the render sweeps stays plain data.
+			const handle = contextValue.tailscale.handle;
+			expect(typeof handle).toBe("function");
+			expect(Object.isFrozen(handle)).toBe(true);
+			expect(handle.length).toBe(0);
+			expect(await handle()).toBeUndefined();
+			// JSON.stringify: plain data only — a function renders to nothing.
 			const json = JSON.stringify(contextValue);
 			expect(leaks(json)).toBe(false);
 			expect(leaksToken(json)).toBe(false);
-			// util.inspect at depth 10 with hidden properties: no function, no
-			// credential, no token anywhere in the tree.
+			// util.inspect at depth 10 with hidden properties: no function other
+			// than the handle (excluded from the sweep — inspect prints the
+			// function itself), no credential, no token anywhere in the tree.
+			const { tailscale } = contextValue;
+			const { handle: _theHandle, ...settings } = tailscale;
+			void _theHandle;
 			const inspected = inspect(contextValue, { depth: 10, showHidden: true });
 			expect(leaks(inspected)).toBe(false);
 			expect(leaksToken(inspected)).toBe(false);
-			expect(/\[Function|\[AsyncFunction/.test(inspected)).toBe(false);
+			const functionsIn = inspected.match(/\[Function[^]*/g) ?? [];
+			expect(functionsIn, `functions in the context render: ${functionsIn.join(" | ")}`).toEqual([
+				expect.stringContaining("tailscaleInstanceHandle")
+			]);
+			expect(inspect(settings, { depth: 10, showHidden: true })).not.toMatch(/\[Function/);
 			// And the scopes ride along as declared intent — but no client ids.
 			expect(json).toContain("dns:read");
 			await ts.slothlet.shutdown();

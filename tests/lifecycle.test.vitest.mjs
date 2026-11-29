@@ -7,7 +7,7 @@
  *	@Email: <git+npm@cldmv.net>
  *	-----
  *	@Last modified by: Shinrai <CLDMV> (git+npm@cldmv.net)
- *	@Last modified time: 2026-11-29T06:30:00-08:00 (1795960200)
+ *	@Last modified time: 2026-11-29T07:30:00-08:00 (1795971000)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
@@ -15,155 +15,240 @@
 
 import { describe, expect, test } from "vitest";
 import { createTailscale } from "@cldmv/lib-tailscale";
-import { lifecycleHandlers, registeredIds, transportsFor } from "#registry";
+import { bindInstance, transportsFor } from "#registry";
 import { mockFetch, oauthTokenRoute, TAILNET, CLIENT_ID, CLIENT_SECRET, tokenIssuedCount } from "./helpers/routes.mjs";
 
 /**
- * @fileoverview The M-2 lifecycle tests: the registry entry's whole life is
- * wired through slothlet's CONFIG-LEVEL `lifecycle` subscribers — `init`
- * registers the transports under the instance's id, `shutdown` releases them
- * — never a runtime `api.slothlet.lifecycle.on(...)`, which a reload drops
- * with the old instance's emitter.
+ * @fileoverview The M-1/M-2/M-3 lifecycle tests: the registry entry's whole
+ * life is wired through slothlet's CONFIG-LEVEL `lifecycle` subscribers under
+ * a per-instance context handle — `init` binds the entry, `shutdown` releases
+ * it — never a runtime `api.slothlet.lifecycle.on(...)`, which a reload drops
+ * with the old instance's emitter, and never the runtime instanceID, which a
+ * reload rebuilds (3.22.1 appends `_reload_<ts>` to the PREVIOUS id on every
+ * reload and emits no event carrying the new one — the r3 review's M-1).
  *
- * Two behaviour sets are pinned here, and the commit body names them:
+ * Two behaviour sets are pinned here:
  *
- *   - **REAL — slothlet 3.22.1 as installed.** reload() (which rotates the
- *     instanceID to `<id>_reload_<ts>` and emits no init), reload({
- *     keepInstanceID: true }) + shutdown, restart(), and reload() after
- *     shutdown (3.22.1 emits no init on that revive, so the entry stays
- *     released and the leaves fail closed).
- *   - **SIMULATED — the slothlet 4.0 sequence (#1072/#1077: shutdown →
- *     reload() → the instance loads again).** 4.0 is not released; the
- *     sequence is driven by calling the config-level init/shutdown handlers
- *     through that event order directly (no unreleased installs, no
- *     node_modules patches). The slothlet 4.0 bump is the swap point: these
- *     handler-driven assertions then move onto the real api.
+ *   - **REAL — slothlet 3.22.1 as installed.** Plain reload() (twice and
+ *     three times — the handle is `===` itself across every one), reload({
+ *     keepInstanceID: true }) + shutdown, restart(), restart() then reload(),
+ *     two instances, and reload-after-shutdown. That last one is the KNOWN
+ *     LIMITATION the r4 ruling pinned: slothlet's reload() emits neither init
+ *     nor shutdown, so after a reload of a shut-down instance the library
+ *     refuses calls until a fresh init — it fails closed rather than reviving
+ *     the credentials.
+ *   - **SIMULATED — a slothlet that re-inits a shut-down instance** (the 4.0
+ *     sequence). 3.22.1 never emits that init, so the sequence is driven
+ *     through `bindInstance`'s own lifecycle handlers: shutdown → init (with
+ *     the pinned token) → the entry is bound again and the leaf works, while
+ *     a call without the token — a stranger driving the handlers through the
+ *     context store's config copy — is refused. The handlers ignore
+ *     `data.instanceID` entirely, so a 4.0-format id is just data.
  */
 
 const READ = { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, scopes: ["dns:read"] };
 
+/** The instance's registry handle, read the way any consumer reads the context. */
+const handleOf = async (ts) => (await ts.slothlet.context.get()).tailscale.handle;
+
 describe("REAL — slothlet 3.22.1 as installed", () => {
-	test("reload() keeps the library working — the rotated instanceID reaches the one entry", async () => {
+	test("two and three plain reloads keep the library working — one entry, the same handle", async () => {
 		const fetch = mockFetch([oauthTokenRoute()]);
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
-		const coldId = ts.slothlet.instanceID;
-		expect((await ts.dns.get()).nameservers).toHaveLength(2);
-		await ts.slothlet.reload();
-		// 3.22.1 rotates the id on a plain reload and emits no init — the same
-		// instance re-reading its modules.
-		expect(ts.slothlet.instanceID).toMatch(new RegExp(`^${coldId}_reload_\\d+$`));
-		// The one entry is still reachable — under the rotated id, not
-		// duplicated, not left stale under a second key.
-		expect(transportsFor(ts.slothlet.instanceID)).not.toBe(null);
-		expect(registeredIds()).toEqual([coldId]);
-		// The library works after the load: the same closures answer the leaf.
-		expect((await ts.dns.get()).nameservers).toHaveLength(2);
-		// The token cache rode inside the same closures — no second exchange.
+		await ts.dns.get();
+		const handle = await handleOf(ts);
+		expect(transportsFor(handle)).not.toBe(null);
+		for (let i = 1; i <= 3; i++) {
+			await ts.slothlet.reload();
+			// The handle is the same object across the reload — the context is
+			// kept by identity — and the one entry still answers the leaf.
+			expect(await handleOf(ts), `reload ${i}: the handle is the same object`).toBe(handle);
+			expect(transportsFor(handle), `reload ${i}: the entry is still bound`).not.toBe(null);
+			expect((await ts.dns.get()).nameservers, `reload ${i}: the leaf works`).toHaveLength(2);
+		}
+		// The token cache rode inside the same closures across every reload —
+		// one exchange for the whole sequence.
 		expect(tokenIssuedCount(fetch)).toBe(1);
 		await ts.slothlet.shutdown();
-		expect(transportsFor(coldId)).toBe(null);
+		expect(transportsFor(handle)).toBe(null);
 	});
 
-	test("reload({ keepInstanceID: true }) keeps the id and the entry; shutdown then releases it", async () => {
+	test("reload({ keepInstanceID: true }) keeps the entry; shutdown then releases it", async () => {
 		const fetch = mockFetch([oauthTokenRoute()]);
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
-		const id = ts.slothlet.instanceID;
+		await ts.dns.get();
+		const handle = await handleOf(ts);
 		await ts.slothlet.reload({ keepInstanceID: true });
-		expect(ts.slothlet.instanceID).toBe(id);
-		expect(transportsFor(id)).not.toBe(null);
-		expect(registeredIds()).toEqual([id]);
+		expect(await handleOf(ts)).toBe(handle);
+		expect(transportsFor(handle)).not.toBe(null);
 		expect((await ts.dns.get()).nameservers).toHaveLength(2);
 		await ts.slothlet.shutdown();
-		expect(transportsFor(id)).toBe(null);
-		expect(registeredIds()).toEqual([]);
+		expect(transportsFor(handle)).toBe(null);
 	});
 
-	test("restart() moves the entry to the new instance — the old id stays unknown", async () => {
+	test("restart() re-binds the entry under the same handle, and restart then reload works", async () => {
 		const fetch = mockFetch([oauthTokenRoute()]);
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
-		const oldId = ts.slothlet.instanceID;
+		await ts.dns.get();
+		const handle = await handleOf(ts);
 		await ts.slothlet.restart();
-		const newId = ts.slothlet.instanceID;
-		expect(newId).not.toBe(oldId);
-		expect(transportsFor(oldId)).toBe(null);
-		expect(transportsFor(newId)).not.toBe(null);
-		expect(registeredIds()).toEqual([newId]);
-		// The library works on the restarted instance.
+		// restart() tears the old instance down (shutdown — the entry is
+		// released) and builds the new one (init — it is bound again), behind
+		// the same api and the same context handle.
+		expect(await handleOf(ts)).toBe(handle);
+		expect(transportsFor(handle)).not.toBe(null);
+		expect((await ts.dns.get()).nameservers).toHaveLength(2);
+		await ts.slothlet.reload();
+		expect(await handleOf(ts)).toBe(handle);
 		expect((await ts.dns.get()).nameservers).toHaveLength(2);
 		await ts.slothlet.shutdown();
-		expect(registeredIds()).toEqual([]);
+		expect(transportsFor(handle)).toBe(null);
 	});
 
-	test("reload() after shutdown stays released — 3.22.1 emits no init on that revive, so the credentials stay unreachable", async () => {
+	test("two instances keep their entries separate — A's shutdown leaves B working", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const a = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		const b = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		await a.dns.get();
+		await b.dns.get();
+		const handleA = await handleOf(a);
+		const handleB = await handleOf(b);
+		expect(handleA).not.toBe(handleB);
+		await a.slothlet.shutdown();
+		expect(transportsFor(handleA)).toBe(null);
+		expect(transportsFor(handleB)).not.toBe(null);
+		expect((await b.dns.get()).nameservers).toHaveLength(2);
+		await b.slothlet.shutdown();
+		expect(transportsFor(handleB)).toBe(null);
+	});
+
+	test("a dropped handle never resolves again after its instance shuts down", async () => {
 		const fetch = mockFetch([oauthTokenRoute()]);
 		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		await ts.dns.get();
+		const handle = await handleOf(ts);
 		await ts.slothlet.shutdown();
-		expect(transportsFor(ts.slothlet.instanceID)).toBe(null);
-		// 3.22.1 allows reload() after shutdown (the api reference stays
-		// usable) but emits no init — the entry stays released and the leaves
-		// fail closed. The 4.0 sequence that revives with an init is pinned
-		// in the simulated block below.
+		// A fresh compose gets a fresh handle; the released one stays unknown.
+		const again = await createTailscale({ fetch: mockFetch([oauthTokenRoute()]), tailnet: TAILNET, oauth: READ });
+		expect(await handleOf(again)).not.toBe(handle);
+		expect(transportsFor(handle)).toBe(null);
+		await again.slothlet.shutdown();
+	});
+
+	test("KNOWN LIMITATION — after reload-after-shutdown the library refuses calls until a fresh init", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		const handle = await handleOf(ts);
+		await ts.dns.get();
+		// Snapshot the wire: the calls so far are the one working dns.get (the
+		// token exchange plus its reads) — everything after the shutdown must
+		// add nothing.
+		const callsBeforeShutdown = fetch.calls.length;
+		expect(callsBeforeShutdown).toBeGreaterThan(0);
+		await ts.slothlet.shutdown();
+		expect(transportsFor(handle)).toBe(null);
+		// slothlet 3.22.1 allows reload() on a shut-down instance but emits no
+		// init on it (a reload emits neither init nor shutdown), so the binding
+		// is not restored — the library fails closed instead of reviving the
+		// credentials. A genuine init carrying the pinned token revives it
+		// (pinned in the SIMULATED block below).
 		await ts.slothlet.reload();
-		expect(transportsFor(ts.slothlet.instanceID)).toBe(null);
-		expect(registeredIds()).toEqual([]);
+		// The handle itself survives the revive (the context is kept by
+		// identity) — what is gone is the binding.
+		expect(await handleOf(ts)).toBe(handle);
+		expect(transportsFor(handle)).toBe(null);
 		await expect(ts.dns.get()).rejects.toMatchObject({ code: "TRANSPORT_UNAVAILABLE" });
 		// Nothing rode the wire after the shutdown — no credentialed call.
-		expect(fetch.calls).toHaveLength(0);
+		expect(fetch.calls).toHaveLength(callsBeforeShutdown);
+	});
+
+	test("the released entry is collected along with its instance after a shutdown", async () => {
+		// The store is a WeakMap keyed on the handle: once the instance is shut
+		// down (the binding released) and the api is dropped, the handle — and
+		// with it the entry — is collectable. (A dropped api that was NEVER shut
+		// down is pinned by slothlet's own context store at 3.22.1; that pin is
+		// slothlet's, not the registry's.)
+		const gc = globalThis.gc;
+		expect(gc, "the vitest workers run with --expose-gc").toBeTypeOf("function");
+		let ts = await createTailscale({ fetch: mockFetch([oauthTokenRoute()]), tailnet: TAILNET, oauth: READ });
+		await ts.dns.get();
+		let handle = await handleOf(ts);
+		const ref = new WeakRef(handle);
+		await ts.slothlet.shutdown();
+		expect(transportsFor(handle)).toBe(null);
+		// Drop every strong reference — the api (its context carries the
+		// handle) and the local — then collect. (The void reads exist only so
+		// the assignments are seen as used; their point is the reference drop.)
+		ts = null;
+		handle = null;
+		void ts;
+		void handle;
+		for (let i = 0; i < 8; i++) {
+			gc();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		expect(ref.deref(), "the handle (and with it the entry) is collected after the shutdown").toBeUndefined();
 	});
 });
 
-describe("SIMULATED — the slothlet 4.0 sequence (#1072/#1077: shutdown → reload() → the instance loads again)", () => {
-	/** A stand-in entry pair; the handlers under test never invoke it. */
-	const standIn = { call: async () => ({}), page: null };
+describe("SIMULATED — a slothlet that re-inits a shut-down instance (the 4.0 sequence)", () => {
+	/** A stand-in entry for the handler-driven sequence; the handlers never invoke it. */
+	const standIn = Object.freeze({ call: async () => ({}), page: null });
 
-	test("driving the config-level handlers through the 4.0 order re-registers on init — one entry per live id, none stale", () => {
-		const handlers = lifecycleHandlers(standIn);
-		// Cold start: init registers the entry.
-		handlers.init({ instanceID: "slothlet_sim_a", restart: false });
-		expect(registeredIds()).toContain("slothlet_sim_a");
-		// Write-once: a second init for the still-live id throws.
-		expect(() => handlers.init({ instanceID: "slothlet_sim_a" })).toThrow(/write-once/);
-		// The 4.0 order: shutdown, then reload() → the instance loads again →
-		// init fires for the re-loaded instance.
-		handlers.shutdown({ instanceID: "slothlet_sim_a", restart: false });
-		expect(registeredIds()).not.toContain("slothlet_sim_a");
-		handlers.init({ instanceID: "slothlet_sim_b", restart: false });
-		expect(registeredIds()).toEqual(["slothlet_sim_b"]);
-		// The revive may also come back under the SAME id — an id whose entry
-		// was released may be registered again.
-		handlers.shutdown({ instanceID: "slothlet_sim_b" });
-		handlers.init({ instanceID: "slothlet_sim_b" });
-		expect(registeredIds()).toEqual(["slothlet_sim_b"]);
-		// A second live instance coexists — one entry per live id.
-		handlers.init({ instanceID: "slothlet_sim_c" });
-		expect(registeredIds()).toEqual(["slothlet_sim_b", "slothlet_sim_c"]);
-		handlers.shutdown({ instanceID: "slothlet_sim_c" });
-		handlers.shutdown({ instanceID: "slothlet_sim_b" });
-		expect(registeredIds()).toEqual([]);
+	test("shutdown → init with the pinned token re-binds the entry — and init without the token is refused", () => {
+		const { key, lifecycle } = bindInstance(standIn);
+		const token = Symbol("slothlet-lifecycle-token");
+		// Cold start: the first genuine init pins the token and binds the entry.
+		lifecycle.init({ instanceID: "slothlet_cold", restart: false }, token);
+		expect(transportsFor(key)).toBe(standIn);
+		// The 4.0 order: shutdown, then the instance loads again → init fires.
+		lifecycle.shutdown({ instanceID: "slothlet_cold", restart: false }, token);
+		expect(transportsFor(key)).toBe(null);
+		// The handlers ignore data.instanceID — a 4.0-format id is just data.
+		lifecycle.init({ instanceID: "slothlet_cold_reload_1796000000000_k3x9q", restart: false }, token);
+		expect(transportsFor(key)).toBe(standIn);
+		// A stranger's init (any token but the pinned one) is refused — no
+		// second key, no revive, no interference.
+		expect(() => lifecycle.init({ instanceID: "evil-1" })).toThrow(/token/);
+		expect(transportsFor(key)).toBe(standIn);
+		expect(() => lifecycle.init({ instanceID: "evil-1" }, Symbol("wrong"))).toThrow(/token/);
+		expect(transportsFor(key)).toBe(standIn);
+		// A stranger's shutdown is refused too — a live entry cannot be dropped.
+		expect(() => lifecycle.shutdown({ instanceID: "slothlet_cold" })).toThrow(/token/);
+		expect(transportsFor(key)).toBe(standIn);
+		// The instance's own shutdown still releases.
+		lifecycle.shutdown({ instanceID: "slothlet_cold", restart: false }, token);
+		expect(transportsFor(key)).toBe(null);
 	});
 
-	test("a shutdown for an instance that never init'd is a defensive no-op — the registry is untouched", () => {
-		const handlers = lifecycleHandlers(standIn);
-		// init always precedes shutdown for a live instance (init fires at the
-		// cold start, inside the composition) — a shutdown without one cannot
-		// arise from slothlet, so the handler releases nothing and stays quiet.
-		handlers.shutdown({ instanceID: "slothlet_sim_never_inited" });
-		expect(registeredIds()).toEqual([]);
+	test("a first init without any token cannot pin one — the instance is never bound", () => {
+		const { key, lifecycle } = bindInstance(standIn);
+		expect(() => lifecycle.init({ instanceID: "slothlet_no_token" })).toThrow(/token/);
+		expect(transportsFor(key)).toBe(null);
+		// And once the genuine init pins the real token, a tokenless stranger
+		// still cannot bind or release.
+		const token = Symbol("slothlet-lifecycle-token");
+		lifecycle.init({ instanceID: "slothlet_real" }, token);
+		expect(transportsFor(key)).toBe(standIn);
+		expect(() => lifecycle.shutdown({ instanceID: "slothlet_real" })).toThrow(/token/);
+		expect(transportsFor(key)).toBe(standIn);
+		lifecycle.shutdown({ instanceID: "slothlet_real" }, token);
+		expect(transportsFor(key)).toBe(null);
 	});
 
-	test("an init carrying a reload-rotated id keys the entry by the instance's base id", () => {
-		const handlers = lifecycleHandlers(standIn);
-		// Slothlet 3.22.1 rotates a plain reload's id to <id>_reload_<ts>; the
-		// registry keys by the base so the cold-start entry and the reloaded
-		// lookups meet (the 4.0 bump is the swap point for this normalization).
-		handlers.init({ instanceID: "slothlet_sim_r_reload_1796000000000" });
-		expect(registeredIds()).toEqual(["slothlet_sim_r"]);
-		expect(transportsFor("slothlet_sim_r_reload_1796000000000")).toBe(standIn);
-		expect(transportsFor("slothlet_sim_r")).toBe(standIn);
-		// Write-once keys by the base too — a second init under another
-		// rotation of the same instance throws.
-		expect(() => handlers.init({ instanceID: "slothlet_sim_r_reload_1796000000001" })).toThrow(/write-once/);
-		handlers.shutdown({ instanceID: "slothlet_sim_r_reload_1796000000000" });
-		expect(registeredIds()).toEqual([]);
+	test("two bindings are independent — one key, one entry, one release each", () => {
+		const first = bindInstance(standIn);
+		const second = bindInstance(standIn);
+		expect(first.key).not.toBe(second.key);
+		const token = Symbol("slothlet-lifecycle-token");
+		first.lifecycle.init({ instanceID: "a" }, token);
+		second.lifecycle.init({ instanceID: "b" }, token);
+		expect(transportsFor(first.key)).toBe(standIn);
+		expect(transportsFor(second.key)).toBe(standIn);
+		first.lifecycle.shutdown({ instanceID: "a" }, token);
+		expect(transportsFor(first.key)).toBe(null);
+		expect(transportsFor(second.key)).toBe(standIn);
+		second.lifecycle.shutdown({ instanceID: "b" }, token);
+		expect(transportsFor(second.key)).toBe(null);
 	});
 });
