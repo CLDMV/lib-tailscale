@@ -353,6 +353,51 @@ describe("r5 — the token-gated lifecycle is closed over the credentials", () =
 		).toHaveLength(0);
 	});
 
+	test("M-1 — an OAuth exchange in flight when the shutdown lands sends nothing further, the token included", async () => {
+		// The lib-unifi r6 IF analogue: an exchange that resolves after the
+		// close must not carry its token anywhere — the call refuses and the
+		// cache refills with nothing. The exchange fetch itself is gated, the
+		// shutdown lands mid-exchange, then the gate is released.
+		const calls = [];
+		let releaseExchange = null;
+		const gate = new Promise((resolve) => (releaseExchange = resolve));
+		const fetch = async (url, init = {}) => {
+			const parsed = new URL(String(url));
+			calls.push({ url: parsed.toString(), pathname: parsed.pathname, method: init.method ?? "GET", headers: init.headers ?? {} });
+			if (parsed.pathname === "/api/v2/oauth/token") {
+				await gate;
+				return new Response(
+					JSON.stringify({ access_token: "tskey-01-DOC0123456789abcdefghijklmnopqrstuvwxyz", token_type: "Bearer", expires_in: 3600 }),
+					{ status: 200 }
+				);
+			}
+			return new Response(JSON.stringify({ nameservers: ["192.0.2.53", "198.51.100.53"] }), { status: 200 });
+		};
+		fetch.calls = calls;
+		const ts = await createTailscale({ fetch, tailnet: TAILNET, oauth: READ });
+		const entry = transportsFor(await handleOf(ts));
+		expect(entry, "the entry is bound while the instance is live").not.toBe(null);
+		const pending = entry.call("dns.nameservers.get", {});
+		pending.catch(() => {}); // observed — the awaited rejection below reports it
+		// Wait until the Basic-auth exchange is on the wire — it is in flight.
+		await waitFor(() => calls.some((call) => call.pathname === "/api/v2/oauth/token"));
+		const inFlightAt = calls.length;
+		await ts.slothlet.shutdown();
+		// Release the held exchange: its answer comes back after the shutdown.
+		releaseExchange();
+		let refusal = null;
+		try {
+			await pending;
+		} catch (error) {
+			refusal = error?.code ?? null;
+		}
+		expect(refusal, "the in-flight exchange's call is refused, not sent").toBe("TRANSPORT_UNAVAILABLE");
+		expect(
+			calls.slice(inFlightAt),
+			`no credentialed call after the shutdown: ${JSON.stringify(calls.slice(inFlightAt).map((call) => `${call.method} ${call.pathname}`))}`
+		).toHaveLength(0);
+	});
+
 	test("M-2 — a stranger that drives the lifecycle before the factory's init poisons the compose, which fails closed", async () => {
 		const fetch = mockFetch([oauthTokenRoute()]);
 		const before = new Set(CA.asyncContextManager.instances.keys());
