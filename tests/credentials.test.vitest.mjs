@@ -115,8 +115,12 @@ describe("nothing the returned api exposes reads a credential back (M2)", () => 
 			expect(leaksToken(inspected)).toBe(false);
 			const functionsIn = inspected.match(/\[Function[^]*/g) ?? [];
 			expect(functionsIn, `functions in the context render: ${functionsIn.join(" | ")}`).toEqual([
-				expect.stringContaining("tailscaleInstanceHandle")
+				expect.stringContaining("[Function (anonymous)]")
 			]);
+			// The handle is an anonymous frozen arrow (the r5 nit): nothing can
+			// construct it with `new`, and it carries no `.prototype` to mutate.
+			expect(handle.name).toBe("");
+			expect("prototype" in handle).toBe(false);
 			expect(inspect(settings, { depth: 10, showHidden: true })).not.toMatch(/\[Function/);
 			// And the scopes ride along as declared intent — but no client ids.
 			expect(json).toContain("dns:read");

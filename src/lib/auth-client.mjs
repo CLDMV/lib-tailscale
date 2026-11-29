@@ -71,6 +71,18 @@ import { pickClient } from "./scope-match.mjs";
  * header cross-origin in some stacks (undici keeps it), so a redirecting
  * apiBase could otherwise walk the token off the configured origin. A 3xx
  * answer surfaces as a typed ApiError instead.
+ *
+ * **The terminal close (the r5 review's M-1, ruling (a)).** Each factory also
+ * returns a `close()` — held by the factory, NEVER exposed on the bound
+ * entry. The registry's terminal shutdown (a non-restart `shutdown`, or the
+ * factory's fail-closed release) calls it once: it sets the closure's `closed`
+ * flag, drops the client configs and the fetch (the exchange and every send
+ * refuse instead of authenticating), and clears the token cache. Every
+ * dispatch checks `closed` — `call` on entry, after the token await, and
+ * before each send INCLUDING the 401 retry (a call in flight when the
+ * shutdown lands re-sends nothing), `page` on entry — so an entry captured
+ * before the shutdown sends nothing, and no token, however captured, sends
+ * anything through it afterwards.
  */
 
 /** How long before the documented expiry a cached token is treated as stale. */
@@ -387,7 +399,14 @@ function requireId(label, slot, code, value) {
  *   timeoutMs: number,
  *   userAgent: string,
  * }} auth
- * @returns {{ call: (route: string, args?: object) => Promise<Response|object> }}
+ * @returns {{
+ *   call: (route: string, args?: object) => Promise<Response|object>,
+ *   close: () => void,
+ * }}
+ *   `close` is the shutdown's terminal step (the r5 review's M-1): the client
+ *   configs, the fetch and the whole token cache are dropped, so nothing here
+ *   can authenticate afterwards. The factory holds it — it is never exposed on
+ *   the registered entry.
  */
 export function createRestTransport(auth) {
 	// The secret state: both clients and the per-client token cache. Client
@@ -400,6 +419,17 @@ export function createRestTransport(auth) {
 	/** @type {Map<object, { accessToken: string|null, expiresAt: number, exchanging: Promise<string>|null }>} */
 	const tokens = new Map();
 
+	// The terminal-shutdown flag (the r5 review's M-1, ruling (a)): the
+	// factory's `close()` sets it once and every dispatch checks it — on
+	// entry, after the token await, and before each send including the 401
+	// retry — so an entry captured before the shutdown sends nothing.
+	let closed = false;
+	const closedRefusal = () =>
+		new TailscaleError(
+			"TRANSPORT_UNAVAILABLE",
+			"the instance is shut down — its transports are closed and its credentials are gone; compose a fresh instance with createTailscale()"
+		);
+
 	/**
 	 * A valid bearer token for the client, exchanged or taken from cache.
 	 * @param {object} clientConfig
@@ -407,6 +437,7 @@ export function createRestTransport(auth) {
 	 * @throws {AuthError} when the exchange fails (no credential value in the error)
 	 */
 	async function tokenFor(clientConfig) {
+		if (closed) throw closedRefusal();
 		let state = tokens.get(clientConfig);
 		if (!state) {
 			state = { accessToken: null, expiresAt: 0, exchanging: null };
@@ -417,6 +448,10 @@ export function createRestTransport(auth) {
 		}
 		if (state.exchanging) return state.exchanging;
 		state.exchanging = (async () => {
+			// The exchange is a send too — the closed check guards it (the
+			// factory's close() nulls the fetch, but the typed refusal is the
+			// contract).
+			if (closed) throw closedRefusal();
 			const body = new URLSearchParams({ grant_type: "client_credentials" });
 			if (Array.isArray(clientConfig.scopes) && clientConfig.scopes.length > 0) {
 				body.set("scope", clientConfig.scopes.join(" "));
@@ -490,6 +525,22 @@ export function createRestTransport(auth) {
 			state.accessToken = null;
 			state.expiresAt = 0;
 		}
+	}
+
+	/**
+	 * The terminal step of a genuine shutdown (the r5 review's M-1, ruling
+	 * (a)): the client configs, the fetch and the whole token cache are
+	 * dropped, so nothing in this closure — an exchange, a send, a 401 retry —
+	 * can authenticate afterwards. The factory holds this and hands it to the
+	 * registry's terminal shutdown; it is NEVER exposed on the bound entry.
+	 */
+	function close() {
+		if (closed) return;
+		closed = true;
+		tokens.clear();
+		auth.oauth = null;
+		auth.writeOauth = null;
+		auth.fetch = null;
 	}
 
 	/**
@@ -599,6 +650,9 @@ export function createRestTransport(auth) {
 		 * @throws {AuthError} when the token exchange fails
 		 */
 		call: async (route, args = {}) => {
+			// The closed check runs FIRST — an entry captured before the shutdown
+			// refuses every dispatch, dry runs included (the r5 review's M-1).
+			if (closed) throw closedRefusal();
 			// A non-string route is refused outright — `String(route)` would let
 			// a `{ toString }` object stringify into a real route name.
 			const name = typeof route === "string" ? route : null;
@@ -617,8 +671,12 @@ export function createRestTransport(auth) {
 				const target = new URL(url);
 				return { dryRun: true, method: plan.method, path: `${target.pathname}${target.search}`, body: args.body, headers };
 			}
-			const send = async (token) =>
-				withTimeout(
+			// Every send is guarded: a shutdown that lands while a call is in
+			// flight (or between the token await and the send) must send nothing
+			// further — the 401 retry included (the r5 review's M-1).
+			const send = async (token) => {
+				if (closed) throw closedRefusal();
+				return withTimeout(
 					auth.fetch(url, {
 						method: plan.method,
 						redirect: "manual",
@@ -628,15 +686,23 @@ export function createRestTransport(auth) {
 					}),
 					auth.timeoutMs
 				);
-			let response = await send(await tokenFor(clientConfig));
+			};
+			const token = await tokenFor(clientConfig);
+			// After the token await: the shutdown may have landed while the
+			// exchange (or a concurrent caller's) was in flight.
+			if (closed) throw closedRefusal();
+			let response = await send(token);
 			if (response.status === 401) {
 				// The token was revoked or the exchange raced an invalidation:
-				// drop the cache, exchange fresh, retry once.
+				// drop the cache, exchange fresh, retry once — the retry's own
+				// send (and tokenFor) re-checks closed, so a shutdown that lands
+				// first refuses it instead of re-sending.
 				forgetToken(clientConfig);
 				response = await send(await tokenFor(clientConfig));
 			}
 			return response;
-		}
+		},
+		close
 	};
 }
 
@@ -647,11 +713,36 @@ export function createRestTransport(auth) {
  * and every other lifecycle path are unreachable through it. It rides the
  * registry entry as `page` (the M-1 shape's second method: `call` serves the
  * REST /api/v2 route table, `page` the LocalAPI /localapi/v0 route table).
- * @param {{ fetch: typeof fetch, socket: string|null, timeoutMs: number }} localApi
- * @returns {{ page: (route: string, args?: object) => Promise<Response|object> } | null}
+ * @param {{ fetch: typeof fetch, socket: string|null, timeoutMs: number, userAgent: string }} localApi
+ * @returns {{
+ *   page: (route: string, args?: object) => Promise<Response|object>,
+ *   close: () => void,
+ * } | null}
+ *   `close` is the shutdown's terminal step (the r5 review's M-1): the
+ *   injected fetch is dropped, so nothing here can send afterwards. The
+ *   factory holds it — it is never exposed on the registered entry.
  */
 export function createLocalTransport(localApi) {
 	if (!localApi) return null;
+	// The terminal-shutdown flag (the r5 review's M-1, ruling (a)): the
+	// factory's close() sets it once and `page` checks it on entry.
+	let closed = false;
+	const closedRefusal = () =>
+		new TailscaleError(
+			"TRANSPORT_UNAVAILABLE",
+			"the instance is shut down — its transports are closed and its credentials are gone; compose a fresh instance with createTailscale()"
+		);
+	/**
+	 * The terminal step of a genuine shutdown: the injected fetch is dropped,
+	 * so nothing in this closure can send afterwards. The factory holds this
+	 * and hands it to the registry's terminal shutdown; it is NEVER exposed on
+	 * the bound entry.
+	 */
+	function close() {
+		if (closed) return;
+		closed = true;
+		localApi.fetch = null;
+	}
 	return {
 		/**
 		 * Sends one LocalAPI route-table request: `(route, args)` in, the
@@ -663,8 +754,13 @@ export function createLocalTransport(localApi) {
 		 * @returns {Promise<Response | { dryRun: true, method: string, path: string, body: unknown, headers: object }>}
 		 * @throws {LocalError} LOCALAPI_PATH_REFUSED on an unknown or non-string
 		 *   route name
+		 * @throws {TailscaleError} TRANSPORT_UNAVAILABLE once the instance has
+		 *   shut down (the r5 review's M-1)
 		 */
 		page: async (route, args = {}) => {
+			// The closed check runs FIRST — an entry captured before the
+			// shutdown refuses every dispatch, dry runs included.
+			if (closed) throw closedRefusal();
 			const name = typeof route === "string" ? route : null;
 			const plan = name === null ? undefined : LOCAL_PLANS[name];
 			if (!plan) {
@@ -699,6 +795,7 @@ export function createLocalTransport(localApi) {
 				}),
 				localApi.timeoutMs
 			);
-		}
+		},
+		close
 	};
 }

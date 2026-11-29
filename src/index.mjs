@@ -30,13 +30,15 @@ import { bindInstance } from "#registry";
  * (lib/auth-client.mjs), bound in the module-private per-instance registry
  * (lib/registry.mjs, reached through the package `#registry` subpath) under a
  * per-instance context handle the factory places at `context.tailscale.handle`
- * — a frozen nullary function, the one reference the factory and the leaves
+ * — a frozen nullary arrow, the one reference the factory and the leaves
  * share (`===` itself across reload(), reload({keepInstanceID:true}) and
  * restart(), because slothlet keeps the context by identity, and kept by
  * reference through a run()/scope() envelope's context deep-clone, slothlet
- * #408). The composed context carries NO transport and NO closure over a
- * credential — nothing reachable from the returned api is callable with auth
- * (the r2 review's MA-1: the context used to carry an instance symbol into a
+ * #408; that option becomes `reload({ instance: "keep" })` at the slothlet
+ * 4.0 bump — swap it here, in src/lib/registry.mjs and the README). The
+ * composed context carries NO transport and NO closure over a credential —
+ * nothing reachable from the returned api is callable with auth (the r2
+ * review's MA-1: the context used to carry an instance symbol into a
  * `globalThis[Symbol.for(...)]` registry, which made the credentialed
  * `rest()` one probe away from any api holder). The registry map is a
  * module-private `WeakMap` that never touches globalThis; the `#registry`
@@ -58,6 +60,23 @@ import { bindInstance } from "#registry";
  * persisted. Each call composes a fresh instance with its own token cache,
  * so two `createTailscale` instances in one process never share tokens or
  * state (per-instance credential isolation).
+ *
+ * The instance's shutdown (the r5 review's M-1/M-3, ruling (a)) is TERMINAL
+ * here: the registry's non-restart shutdown handler calls the factory's
+ * `close`, which closes the entry — a captured entry refuses every dispatch
+ * and sends nothing, an in-flight call's 401 retry included — and drops the
+ * client configs, the fetch and the token caches inside the auth closures. No
+ * later `init`, with any token, revives the instance; a fresh
+ * `createTailscale()` is the only way back. The lifecycle token itself is not
+ * a secret: slothlet hands it to public `lifecycle.on` subscribers too, so a
+ * caller holding the composed api (or its context store) can capture it and,
+ * with a fake `restart: true`, release and re-bind a LIVE instance — an
+ * accepted denial-of-service, and one that yields no use of the credentials
+ * after a genuine shutdown. The factory also requires exactly one lifecycle
+ * init call to have bound the entry right after composition (the r5 review's
+ * M-2): a stranger that drove the store's config.lifecycle first (the r5
+ * probe P race) poisons the compose, which is released and its error
+ * rethrown — fail closed.
  *
  * The OAuth token exchange lives inside the library (decided, plan §6.2): the
  * consumer hands in a client id and secret per client, the library exchanges,
@@ -175,18 +194,33 @@ export async function createTailscale(config = {}) {
 	// operation is a route name behind the closures; nothing on the entry can
 	// send a request a leaf could not. Frozen, so a holder of the entry cannot
 	// re-point its dispatches.
+	//
+	// The r5 review's M-1: the transports' `close()` never rides the entry —
+	// the factory holds it here and hands it to the registry's terminal
+	// shutdown. The transports check their own `closed` flag first (on entry,
+	// after the token await, and before each send including the 401 retry), so
+	// an entry captured before the shutdown refuses every dispatch and sends
+	// nothing.
 	const entry = Object.freeze({ call: rest.call, page: local ? local.page : null });
+	const close = () => {
+		rest.close();
+		local?.close();
+	};
 	// bindInstance creates the per-instance key and the lifecycle wiring: the
 	// config-level `init` handler binds the entry under the key at the cold
 	// start (and at a restart's init), `shutdown` releases it — both pinned to
 	// slothlet's lifecycle token, both re-subscribed on every load, so the
 	// release wiring survives a reload (a runtime `lifecycle.on` belongs to the
-	// old emitter and is dropped by it). The key goes into the context: it is
-	// the one object the factory and the leaves share, and it is `===` itself
-	// across reload(), reload({keepInstanceID:true}) and restart(). The handle
-	// is a frozen nullary function — see src/lib/registry.mjs for why not a
-	// plain object (a run()/scope() envelope deep-clones the context).
-	const { key: instanceHandle, lifecycle } = bindInstance(entry);
+	// old emitter and is dropped by it). A NON-RESTART shutdown is terminal:
+	// the registry calls `close` and refuses every later init, with any token.
+	// The key goes into the context: it is the one object the factory and the
+	// leaves share, and it is `===` itself across reload(),
+	// reload({keepInstanceID:true}) and restart() (that option becomes
+	// `reload({ instance: "keep" })` at the slothlet 4.0 bump — swap it here,
+	// in src/lib/registry.mjs and the README). The handle is a frozen nullary
+	// arrow — see src/lib/registry.mjs for why not a plain object (a
+	// run()/scope() envelope deep-clones the context).
+	const { key: instanceHandle, lifecycle, verify, release } = bindInstance(entry, { close });
 	const composed = await slothlet({
 		// A path string in node mode: the api/ folder next to this entry,
 		// resolved the same from src/ and from dist/.
@@ -196,7 +230,7 @@ export async function createTailscale(config = {}) {
 			tailscale: {
 				...settings,
 				// The registry binding's per-instance handle (a frozen nullary
-				// function — see above for why not a frozen {}): the leaves look
+				// arrow — see above for why not a frozen {}): the leaves look
 				// their transport entry up with it. No credential, no transport —
 				// an object holding it can reach the entry only through the
 				// route-table dispatches, which is what a leaf gets anyway.
@@ -207,6 +241,25 @@ export async function createTailscale(config = {}) {
 		// lifecycle subscribers, not a runtime `lifecycle.on`.
 		lifecycle
 	});
+	// The r5 review's M-2: exactly ONE init call — the factory's own — must
+	// have bound the entry by now. The store's config.lifecycle is reachable
+	// before the genuine init emits, so a stranger could have pinned its own
+	// token first (the r5 probe P race); every init invocation is counted,
+	// refused ones included, and anything but exactly one is a fail-closed
+	// path: release the instance (entry closed, credentials dropped, binding
+	// gone), tear slothlet's instance down best-effort, and rethrow.
+	try {
+		verify();
+	} catch (error) {
+		release();
+		try {
+			await composed.slothlet.shutdown();
+		} catch {
+			// Best-effort: the entry is already closed over, so nothing can send
+			// a credentialed request even if slothlet's own teardown errors.
+		}
+		throw error;
+	}
 	return composed;
 }
 
