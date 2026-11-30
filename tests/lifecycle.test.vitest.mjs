@@ -13,7 +13,7 @@
  *
  */
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -746,6 +746,62 @@ describe("r5 — the token-gated lifecycle is closed over the credentials", () =
 		});
 		// No credentialed call rode the wire in the poisoned compose either way.
 		expect(fetch.calls.filter(credentialed)).toHaveLength(0);
+	});
+
+	test("M-2 companion — the pinned-token race logs exactly the init handler warning, and that is an accepted signal (the race-warning ruling)", async () => {
+		const fetch = mockFetch([oauthTokenRoute()]);
+		const before = new Set(CA.asyncContextManager.instances.keys());
+		const evil = Symbol("evil-pin");
+		let raced = null;
+		let stop = false;
+		// The probe P shape again, this time pinned: the stranger pins its own
+		// token BEFORE the genuine init, so the factory's init refuses by throw
+		// against the stranger's token — and slothlet logs that handler throw.
+		// The race path's own shutdown is quiet: the factory's fail-closed
+		// release terminates the closure first, and a shutdown after that
+		// returns without throwing (the r5 review's N-2), so no shutdown
+		// warning is logged. The race-warning ruling: the remaining
+		// WARNING_LIFECYCLE_HANDLER_ERROR entry is ACCEPTED — it only appears
+		// during an attack and is a useful signal. This test pins exactly that
+		// set: a later change that silences the init warning — or reintroduces
+		// a shutdown one — gets caught.
+		const poll = () => {
+			if (stop) return;
+			for (const [id, store] of CA.asyncContextManager.instances) {
+				if (!before.has(id) && store?.config?.lifecycle?.init && raced === null) {
+					try {
+						store.config.lifecycle.init({ instanceID: "evil" }, evil);
+						raced = { id, pinned: true };
+					} catch (error) {
+						raced = { id, pinned: false, error: error?.message };
+					}
+				}
+			}
+			setImmediate(poll);
+		};
+		setImmediate(poll);
+		const warnings = [];
+		const spy = vi.spyOn(console, "warn").mockImplementation((...parts) => warnings.push(parts.map(String).join(" ")));
+		let composeError = null;
+		try {
+			await createTailscale({ fetch, tailnet: TAILNET, oauth: READ, writeOauth: WRITE });
+		} catch (error) {
+			composeError = error;
+		} finally {
+			stop = true;
+			spy.mockRestore();
+		}
+		expect(raced?.pinned, "the stranger must have pinned first for this test to mean anything").toBe(true);
+		expect(composeError, "the pinned race still fails closed").toMatchObject({ code: "CONFIG_LIFECYCLE_RACE" });
+		expect(fetch.calls.filter(credentialed), "no credentialed call rides the wire in the poisoned compose").toHaveLength(0);
+		expect(
+			warnings.some((line) => line.includes("WARNING_LIFECYCLE_HANDLER_ERROR") && line.includes("event 'init'")),
+			"the pinned-token race must log the init handler warning — accepted signal, not to be silenced"
+		).toBe(true);
+		expect(
+			warnings.some((line) => line.includes("WARNING_LIFECYCLE_HANDLER_ERROR") && line.includes("event 'shutdown'")),
+			"the pinned race's own shutdown must stay quiet — the fail-closed release terminated the closure first (the r5 review's N-2), so no shutdown warning joins the init one"
+		).toBe(false);
 	});
 
 	test("M-3 — a token captured from a public lifecycle event cannot revive the instance after its shutdown", async () => {
