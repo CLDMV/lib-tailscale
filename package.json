@@ -102,7 +102,7 @@
 		"@cldmv/fix-headers": "^2.6.1",
 		"@cldmv/jsonv": "^1.2.4",
 		"@cldmv/prettier-plugin-jsonv": "^1.2.4",
-		"@cldmv/vitest-runner": "^1.11.4",
+		"@cldmv/vitest-runner": "^2.0.0",
 		"@eslint/css": "^2.0.1",
 		"@eslint/js": "^10.0.1",
 		"@eslint/json": "^2.1.1",
