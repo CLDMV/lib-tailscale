@@ -2,12 +2,12 @@
  *
  *	@Project: @cldmv/lib-tailscale
  *	@Filename: tests/lifecycle.test.vitest.mjs
- *	@Date: 2026-11-29T06:30:00-08:00 (1795960200)
+ *	@Date: 2026-11-29T06:30:00-08:00 (1795962600)
  *	@Author: Shinrai <CLDMV>
  *	@Email: <git+npm@cldmv.net>
  *	-----
  *	@Last modified by: Shinrai <CLDMV> (git+npm@cldmv.net)
- *	@Last modified time: 2026-11-29T08:50:00-08:00 (1795971000)
+ *	@Last modified time: 2026-12-19T18:27:09-08:00 (1797733629)
  *	-----
  *	@Copyright: Copyright (c) 2013-2026 Catalyzed Motivation Inc. All rights reserved.
  *
